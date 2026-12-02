@@ -1,0 +1,47 @@
+---
+import { Image } from 'astro:assets';
+import Base from '../layouts/Base.astro';
+import { worlds } from '../data/worlds';
+---
+
+<Base title="Walk into my drawings" ogImage="/og.jpg">
+  <main class="gallery">
+    <header class="intro">
+      <h1>Walk into my drawings</h1>
+      <p>Three oil-pastel pictures I made as a kid, rebuilt as places you can walk around. Pick one and step inside.</p>
+    </header>
+
+    <nav class="panels" aria-label="Drawings">
+      {
+        worlds.map((w, i) => (
+          <a class="panel" href={`/world/${w.slug}/`} style={`--a:${w.accent}; --ratio:${w.art.width} / ${w.art.height}`} data-astro-prefetch>
+            <div class="art">
+              <Image
+                src={w.art}
+                alt={`Original drawing: ${w.line}`}
+                widths={[480, 800, 1200]}
+                sizes="(max-width: 859px) 100vw, 50vw"
+                loading={i === 0 ? 'eager' : 'lazy'}
+                fetchpriority={i === 0 ? 'high' : 'auto'}
+                quality={82}
+              />
+            </div>
+            <div class="ground">
+              <h2>{w.title}</h2>
+              <p>{w.line}</p>
+              <span class="cta">
+                Walk in
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2"></circle><path d="M10 22l2-7 3 3v4"></path><path d="M8 12l3-3 3 2 3 1"></path><path d="M11 9l1 6"></path></svg>
+              </span>
+            </div>
+          </a>
+        ))
+      }
+    </nav>
+
+    <footer class="foot">
+      <span>Walk with WASD and the mouse, or the on-screen stick on a phone.</span>
+      <span>Made by <a href="https://github.com/itisnotkeshav">Keshav</a>. Built with Astro and Three.js.</span>
+    </footer>
+  </main>
+</Base>

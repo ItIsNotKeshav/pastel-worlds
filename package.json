@@ -1,0 +1,22 @@
+{
+  "name": "pastel-worlds",
+  "version": "1.0.0",
+  "description": "Walk inside three childhood oil-pastel drawings, rebuilt as 3D worlds.",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "^5.3.0",
+    "@fontsource/caveat-brush": "^5.3.0",
+    "astro": "^7.4.14",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.187.0",
+    "typescript": "^7.0.2"
+  },
+  "type": "module",
+  "private": true
+}

@@ -1,0 +1,187 @@
+import type { WorldFactory } from './types';
+
+const loaders: Record<string, () => Promise<{ default: WorldFactory }>> = {
+  'palm-dusk': () => import('../worlds/palmDusk'),
+  'moon-watcher': () => import('../worlds/moonWatcher'),
+  'owl-moon': () => import('../worlds/owlMoon'),
+};
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const frame = () => new Promise((r) => requestAnimationFrame(() => r(null)));
+
+function webglOK() {
+  try {
+    const c = document.createElement('canvas');
+    return !!(c.getContext('webgl2') || c.getContext('webgl'));
+  } catch {
+    return false;
+  }
+}
+
+export async function boot() {
+  const root = $('world-root');
+  const slug = root.dataset.world!;
+  const enter = $<HTMLButtonElement>('enter');
+  const status = $('status');
+  const start = $('start');
+  const done = $('done');
+  const params = new URLSearchParams(location.search);
+  const shot = params.has('shot');
+  const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
+  if (isTouch) document.body.classList.add('is-touch');
+
+  if (!webglOK()) {
+    enter.textContent = 'Not supported';
+    status.textContent = 'This world needs WebGL. Try a recent version of Chrome, Safari, Firefox or Edge.';
+    return;
+  }
+
+  status.textContent = 'Drawing the world';
+  let rt: import('./runtime').Runtime;
+  try {
+    const [{ Runtime }, mod] = await Promise.all([import('./runtime'), loaders[slug]()]);
+    await frame();
+    rt = new Runtime({
+      stage: $('stage'),
+      canvas: $<HTMLCanvasElement>('c'),
+      joyBase: $('joy-base'),
+      joyKnob: $('joy-knob'),
+      onCount(found, total) {
+        $('count-text').textContent = `${found} / ${total}`;
+        const c = $('count');
+        c.classList.remove('bump');
+        void c.offsetWidth;
+        if (found > 0) c.classList.add('bump');
+      },
+      onPrompt(label, seated) {
+        const p = $('prompt');
+        const act = $<HTMLButtonElement>('btn-act');
+        if (label) {
+          $('prompt-text').textContent = label;
+          p.hidden = false;
+          act.textContent = label;
+          act.hidden = false;
+        } else {
+          p.hidden = true;
+          act.hidden = true;
+        }
+        void seated;
+      },
+      onComplete() {
+        if (!isTouch) document.exitPointerLock?.();
+        rt.entered = false;
+        rt.input.enabled = false;
+        rt.input.release();
+        done.classList.remove('hide');
+        done.setAttribute('aria-hidden', 'false');
+        $('keep').focus();
+      },
+      onPause() {
+        document.body.classList.remove('playing');
+        if (!done.classList.contains('hide')) return;
+        enter.textContent = 'Continue';
+        status.textContent = '';
+        start.classList.remove('hide');
+      },
+      onFps(fps, dpr) {
+        if (params.has('debug')) status.textContent = `${fps.toFixed(0)} fps @ ${dpr.toFixed(2)}x`;
+      },
+    });
+    rt.build(mod.default);
+    const at = params.get('at');
+    if (at) {
+      const [x, z, yaw, pitch] = at.split(',').map(Number);
+      Object.assign(rt.world.spawn, { x, z, yaw: yaw ?? 0, pitch: pitch ?? 0 });
+      rt.player.reset();
+    }
+    rt.start();
+    if (shot || params.has('debug')) (window as any).__rt = rt;
+  } catch (err) {
+    console.error(err);
+    enter.textContent = 'Something went wrong';
+    status.textContent = 'The world failed to load. Reload the page to try again.';
+    return;
+  }
+
+  // sound preference
+  let muted = false;
+  try {
+    muted = localStorage.getItem('pw-muted') === '1';
+  } catch {}
+  const muteBtn = $<HTMLButtonElement>('mute');
+  const paintMute = () => {
+    muteBtn.setAttribute('aria-pressed', String(rt.audio.muted));
+    muteBtn.setAttribute('aria-label', rt.audio.muted ? 'Unmute sound' : 'Mute sound');
+    (muteBtn.querySelector('.on') as SVGElement).toggleAttribute('hidden', rt.audio.muted);
+    (muteBtn.querySelector('.off') as SVGElement).toggleAttribute('hidden', !rt.audio.muted);
+  };
+  rt.audio.setMuted(muted);
+  paintMute();
+  muteBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    rt.toggleMute();
+    paintMute();
+  });
+  rt.input.onMute = () => {
+    rt.toggleMute();
+    paintMute();
+  };
+
+  $('recenter').addEventListener('click', (e) => {
+    e.stopPropagation();
+    rt.recenter();
+  });
+
+  // touch buttons
+  const press = (el: HTMLElement, fn: () => void) => {
+    el.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      fn();
+    });
+  };
+  press($('btn-jump'), () => rt.input.pressJump());
+  press($('btn-act'), () => rt.input.pressInteract());
+
+  let hinted = false;
+  const go = () => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    start.classList.add('hide');
+    document.body.classList.add('playing');
+    rt.enter();
+    if (isTouch) {
+      const el = document.documentElement as any;
+      if (!document.fullscreenElement && el.requestFullscreen) {
+        el.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+      }
+      if (!hinted) {
+        hinted = true;
+        setTimeout(() => {
+          $('hint-l').classList.add('gone');
+          $('hint-r').classList.add('gone');
+        }, 4500);
+      }
+    }
+  };
+
+  enter.disabled = false;
+  enter.textContent = 'Step inside';
+  status.textContent = isTouch ? 'Best in landscape with sound on.' : 'Best with sound on. Press Esc to pause.';
+  enter.addEventListener('click', go);
+  // clicking the world while paused also resumes on desktop
+  $('stage').addEventListener('click', () => {
+    if (!rt.entered && start.classList.contains('hide') && done.classList.contains('hide')) go();
+  });
+
+  $('keep').addEventListener('click', () => {
+    done.classList.add('hide');
+    done.setAttribute('aria-hidden', 'true');
+    go();
+  });
+
+  if (shot) {
+    start.classList.add('hide');
+    rt.entered = true;
+    rt.input.enabled = true;
+  }
+}

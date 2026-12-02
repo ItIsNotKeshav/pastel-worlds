@@ -1,0 +1,99 @@
+---
+import { getImage } from 'astro:assets';
+import Base from '../../layouts/Base.astro';
+import { worlds } from '../../data/worlds';
+
+export function getStaticPaths() {
+  return worlds.map((w, i) => ({ params: { slug: w.slug }, props: { i } }));
+}
+
+const { i } = Astro.props as { i: number };
+const w = worlds[i];
+const next = worlds[(i + 1) % worlds.length];
+const thumb = await getImage({ src: w.art, width: 560, format: 'webp', quality: 82 });
+---
+
+<Base title={`${w.title} | Walk into my drawings`} description={w.line} bodyClass="world" themeColor={w.loadBg} ogImage={thumb.src}>
+  <div id="world-root" data-world={w.slug} style={`--accent:${w.accent}; background:${w.loadBg}`}>
+    <div class="stage" id="stage">
+      <canvas id="c" aria-label={`3D world based on the drawing ${w.title}`}></canvas>
+    </div>
+
+    <div class="joy-base" id="joy-base"></div>
+    <div class="joy-knob" id="joy-knob"></div>
+
+    <header class="hud-top">
+      <a class="pill" href="/" aria-label="Back to all drawings">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg>
+        Drawings
+      </a>
+      <p class="hud-title">{w.title}</p>
+      <div class="hud-right">
+        <span class="pill count" id="count" role="status" aria-live="polite">
+          <span class="orb" aria-hidden="true"></span>
+          <span id="count-text">0 / 6</span>
+          <span class="sr-only">memories found</span>
+        </span>
+        <button class="pill icon" id="recenter" type="button" aria-label="Return to the drawing's view" title="Return to the drawing's view (R)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="5" width="16" height="13" rx="1.5"></rect><path d="M4 15l4.5-4 3.5 3 3-2.5L20 15"></path></svg>
+        </button>
+        <button class="pill icon" id="mute" type="button" aria-pressed="false" aria-label="Mute sound" title="Mute sound (M)">
+          <svg class="on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z"></path><path d="M16.5 8.5a5 5 0 0 1 0 7"></path><path d="M19 6a8.5 8.5 0 0 1 0 12"></path></svg>
+          <svg class="off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M4 9v6h4l5 4V5L8 9H4z"></path><path d="M17 9l5 6M22 9l-5 6"></path></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="prompt pill" id="prompt" hidden><kbd>E</kbd><span id="prompt-text"></span></div>
+
+    <div class="touch-ui">
+      <div class="touch-hint left" id="hint-l"><div class="ring"></div>Drag to walk</div>
+      <div class="touch-hint right" id="hint-r">Drag to look</div>
+      <button class="btn-act" id="btn-act" type="button" hidden></button>
+      <button class="btn-jump" id="btn-jump" type="button" aria-label="Jump">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 14l6-6 6 6"></path></svg>
+      </button>
+    </div>
+
+    <div class="overlay" id="start">
+      <div class="card">
+        <figure class="thumb"><img src={thumb.src} width={thumb.attributes.width} height={thumb.attributes.height} alt={`The original drawing: ${w.line}`} /></figure>
+        <div>
+          <h2>{w.title}</h2>
+          <p class="line">{w.line}</p>
+          <p>{w.find}</p>
+          <dl class="keys">
+            <dt class="desk">WASD</dt><dd class="desk">Walk, hold Shift to run</dd>
+            <dt class="desk">Mouse</dt><dd class="desk">Look around</dd>
+            <dt class="desk">Space / E</dt><dd class="desk">Jump / interact</dd>
+            <dt class="touch">Left thumb</dt><dd class="touch">Drag to walk, push far to run</dd>
+            <dt class="touch">Right thumb</dt><dd class="touch">Drag to look</dd>
+          </dl>
+          <div class="row">
+            <button class="enter" id="enter" type="button" disabled>Loading</button>
+          </div>
+          <p class="status" id="status" role="status"></p>
+        </div>
+      </div>
+    </div>
+
+    <div class="overlay hide" id="done" aria-hidden="true">
+      <div class="card">
+        <figure class="thumb"><img src={thumb.src} width={thumb.attributes.width} height={thumb.attributes.height} alt="" /></figure>
+        <div>
+          <h2>Every memory found</h2>
+          <p>You gathered all six. This is the drawing the world grew from.</p>
+          <div class="row">
+            <button class="enter" id="keep" type="button">Keep exploring</button>
+            <a class="ghost" href={`/world/${next.slug}/`}>Next: {next.title}</a>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    import { boot } from '../../engine/boot';
+    boot();
+  </script>
+</Base>

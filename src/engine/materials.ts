@@ -1,0 +1,363 @@
+import * as THREE from 'three';
+import { NOISE, SHARED_DECL, FOG_APPLY } from './glsl';
+import type { Rand } from './noise';
+
+/**
+ * A world's look: shared uniforms plus a GLSL chunk that declares its own
+ * uniforms and defines `vec3 skyColor(vec3 dir)` and `vec3 fogColor(vec3 dir)`.
+ */
+export interface Kit {
+  uniforms: Record<string, THREE.IUniform>;
+  sky: string;
+  /** preprocessor lines placed before everything else (quality switches) */
+  pre: string;
+}
+
+export function makeKit(sky: string, extra: Record<string, THREE.IUniform>, fog: [number, number], low = false): Kit {
+  return {
+    sky,
+    pre: low ? '#define FBM_OCT 3\n#define FBM3_OCT 2\n' : '',
+    uniforms: {
+      uTime: { value: 0 },
+      uFogNear: { value: fog[0] },
+      uFogFar: { value: fog[1] },
+      uCamFwd: { value: new THREE.Vector3(0, 0, -1) },
+      uCamRight: { value: new THREE.Vector3(1, 0, 0) },
+      uPixelRatio: { value: 1 },
+      ...extra,
+    },
+  };
+}
+
+const header = (kit: Kit) =>
+  kit.pre + NOISE + SHARED_DECL + 'uniform vec3 uCamFwd; uniform vec3 uCamRight; uniform float uPixelRatio;\n' + kit.sky + FOG_APPLY;
+
+/* ------------------------------------------------------------------ sky */
+
+export function skyDome(kit: Kit) {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: kit.uniforms,
+    vertexShader: /* glsl */ `
+      varying vec3 vDir;
+      void main(){
+        vDir = position;
+        vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        gl_Position = p.xyww;
+      }`,
+    fragmentShader: header(kit) + /* glsl */ `
+      varying vec3 vDir;
+      void main(){ gl_FragColor = vec4(skyColor(normalize(vDir)), 1.0); }`,
+    side: THREE.BackSide,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(500, 48, 24), mat);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = -1000;
+  mesh.matrixAutoUpdate = true;
+  return mesh;
+}
+
+/* ----------------------------------------------------------- silhouette */
+
+export interface SilhouetteOpts {
+  color: THREE.ColorRepresentation;
+  map?: THREE.Texture;
+  alphaTest?: number;
+  sway?: number;
+  swayFreq?: number;
+  swayHeight?: number;
+  fogMax?: number;
+  side?: THREE.Side;
+  grain?: number;
+  /** geometry carries a per-vertex `aOrigin` (merged trees) */
+  merged?: boolean;
+}
+
+export function silhouette(kit: Kit, o: SilhouetteOpts) {
+  const uniforms = {
+    ...kit.uniforms,
+    uColor: { value: new THREE.Color(o.color) },
+    uMap: { value: o.map ?? null },
+    uAlphaTest: { value: o.alphaTest ?? 0.5 },
+    uSway: { value: o.sway ?? 0 },
+    uSwayFreq: { value: o.swayFreq ?? 1.1 },
+    uSwayH: { value: o.swayHeight ?? 10 },
+    uFogMax: { value: o.fogMax ?? 1 },
+    uGrain: { value: o.grain ?? 0.04 },
+  };
+  return new THREE.ShaderMaterial({
+    uniforms,
+    defines: { ...(o.map ? { USE_ALPHA_TEX: '' } : {}), ...(o.merged ? { MERGED_ORIGIN: '' } : {}) },
+    side: o.side ?? THREE.FrontSide,
+    vertexShader: /* glsl */ `
+      uniform float uTime; uniform float uSway; uniform float uSwayFreq; uniform float uSwayH;
+      varying vec3 vWP; varying vec2 vUv;
+      #ifdef MERGED_ORIGIN
+      attribute vec3 aOrigin;
+      #endif
+      void main(){
+        vUv = uv;
+        vec4 wp = vec4(position, 1.0);
+        vec3 origin = vec3(0.0);
+        float localY = position.y;
+        #ifdef MERGED_ORIGIN
+          origin = aOrigin;
+          localY = position.y - aOrigin.y;
+        #elif defined(USE_INSTANCING)
+          wp = instanceMatrix * wp;
+          origin = (modelMatrix * instanceMatrix * vec4(0.0,0.0,0.0,1.0)).xyz;
+        #else
+          origin = (modelMatrix * vec4(0.0,0.0,0.0,1.0)).xyz;
+        #endif
+        wp = modelMatrix * wp;
+        if (uSway > 0.0) {
+          float h = max(localY, 0.0) / uSwayH;
+          float k = h * h;
+          float ph = origin.x * 0.37 + origin.z * 0.23;
+          vec2 s = vec2(sin(uTime * uSwayFreq + ph), cos(uTime * uSwayFreq * 0.77 + ph * 1.3) * 0.6);
+          float gust = 0.6 + 0.4 * sin(uTime * 0.31 + origin.x * 0.04);
+          wp.xz += s * uSway * k * gust;
+        }
+        vWP = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: header(kit) + /* glsl */ `
+      uniform vec3 uColor; uniform sampler2D uMap; uniform float uAlphaTest; uniform float uFogMax; uniform float uGrain;
+      varying vec3 vWP; varying vec2 vUv;
+      void main(){
+        #ifdef USE_ALPHA_TEX
+          float a = texture2D(uMap, vUv).a;
+          if (a < uAlphaTest) discard;
+        #endif
+        vec3 col = uColor + (vnoise(vWP.xy * 7.0 + vWP.z * 3.0) - 0.5) * uGrain;
+        col = applyFog(col, vWP, uFogMax);
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+  });
+}
+
+/* --------------------------------------------------------------- ground */
+
+/** `body` must define `vec3 groundColor(vec3 wp, vec3 n, vec3 v)`. */
+export function groundMaterial(kit: Kit, body: string, fogMax = 1, extra: Record<string, THREE.IUniform> = {}) {
+  return new THREE.ShaderMaterial({
+    uniforms: { ...kit.uniforms, uGroundFog: { value: fogMax }, ...extra },
+    vertexShader: /* glsl */ `
+      varying vec3 vWP; varying vec3 vN;
+      void main(){
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWP = wp.xyz;
+        vN = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: header(kit) + body + /* glsl */ `
+      uniform float uGroundFog;
+      varying vec3 vWP; varying vec3 vN;
+      void main(){
+        vec3 v = normalize(vWP - cameraPosition);
+        vec3 col = groundColor(vWP, normalize(vN), v);
+        col = applyFog(col, vWP, uGroundFog);
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+  });
+}
+
+/* ---------------------------------------------------------------- water */
+
+export function waterMaterial(kit: Kit, o: { tint: THREE.ColorRepresentation; dark: number; waveAmp: number; scale?: number }) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      ...kit.uniforms,
+      uTint: { value: new THREE.Color(o.tint) },
+      uDark: { value: o.dark },
+      uWaveAmp: { value: o.waveAmp },
+      uWScale: { value: o.scale ?? 1 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec3 vWP;
+      void main(){
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWP = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }`,
+    fragmentShader: header(kit) + /* glsl */ `
+      uniform vec3 uTint; uniform float uDark; uniform float uWaveAmp; uniform float uWScale;
+      varying vec3 vWP;
+      void main(){
+        vec3 v = normalize(vWP - cameraPosition);
+        vec2 q = vWP.xz * uWScale;
+        float t = uTime;
+        float nx = vnoise(q * vec2(0.35, 0.12) + vec2(t * 0.25, 0.0)) + 0.5 * vnoise(q * vec2(1.3, 0.5) - vec2(0.0, t * 0.45));
+        float nz = vnoise(q * vec2(0.12, 0.35) + vec2(0.0, t * 0.2)) + 0.5 * vnoise(q * vec2(0.5, 1.3) + vec2(t * 0.35, 0.0));
+        vec3 n = normalize(vec3((nx - 0.75) * uWaveAmp, 1.0, (nz - 0.75) * uWaveAmp));
+        vec3 r = reflect(v, n);
+        r.y = max(abs(r.y), 0.003);
+        vec3 col = skyColor(r);
+        float az = atan(dot(v, uCamRight), dot(v, uCamFwd));
+        float s = vnoise(vec2(az * 55.0, v.y * 320.0 + t * 0.15));
+        col *= 0.86 + 0.28 * s;
+        float fres = pow(1.0 - max(dot(-v, n), 0.0), 3.0);
+        col = mix(col * uDark, col, 0.3 + 0.7 * fres) * uTint;
+        col = applyFog(col, vWP, 1.0);
+        gl_FragColor = vec4(col, 1.0);
+      }`,
+  });
+}
+
+/* ---------------------------------------------------------------- stars */
+
+export interface StarOpts {
+  count: number;
+  rand: Rand;
+  radius?: number;
+  minY?: number;
+  size: [number, number];
+  color?: THREE.ColorRepresentation;
+  /** return false to skip a direction (e.g. inside the moon) */
+  accept?: (dir: THREE.Vector3) => boolean;
+  atlas: THREE.Texture;
+  bigShare?: number;
+}
+
+export function stars(kit: Kit, o: StarOpts) {
+  const R = o.radius ?? 420;
+  const pos: number[] = [], size: number[] = [], rot: number[] = [], vari: number[] = [], tw: number[] = [];
+  const d = new THREE.Vector3();
+  let guard = 0;
+  while (size.length < o.count && guard++ < o.count * 20) {
+    const u = o.rand() * 2 - 1;
+    const th = o.rand() * Math.PI * 2;
+    const s = Math.sqrt(1 - u * u);
+    d.set(s * Math.cos(th), u, s * Math.sin(th));
+    if (d.y < (o.minY ?? 0.03)) continue;
+    if (o.accept && !o.accept(d)) continue;
+    pos.push(d.x * R, d.y * R, d.z * R);
+    const big = o.rand() < (o.bigShare ?? 0.08);
+    const sz = big ? o.size[1] * (0.6 + o.rand() * 0.4) : o.size[0] * (0.6 + o.rand() * 1.2);
+    size.push(sz);
+    rot.push(o.rand() * Math.PI * 2);
+    vari.push(big ? Math.floor(o.rand() * 4) : o.rand() < 0.7 ? 0 : Math.floor(o.rand() * 4));
+    tw.push(o.rand());
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('aSize', new THREE.Float32BufferAttribute(size, 1));
+  g.setAttribute('aRot', new THREE.Float32BufferAttribute(rot, 1));
+  g.setAttribute('aVar', new THREE.Float32BufferAttribute(vari, 1));
+  g.setAttribute('aTw', new THREE.Float32BufferAttribute(tw, 1));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { ...kit.uniforms, uTex: { value: o.atlas }, uColor: { value: new THREE.Color(o.color ?? '#f4f2ee') } },
+    transparent: true,
+    depthWrite: false,
+    vertexShader: /* glsl */ `
+      uniform float uTime; uniform float uPixelRatio;
+      attribute float aSize; attribute float aRot; attribute float aVar; attribute float aTw;
+      varying float vRot; varying float vVar; varying float vA;
+      void main(){
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_Position = projectionMatrix * mv;
+        float tw = 0.7 + 0.3 * sin(uTime * (0.8 + aTw * 2.2) + aTw * 40.0);
+        float small = step(aSize, 4.0);
+        gl_PointSize = aSize * uPixelRatio * mix(1.0, tw, small);
+        vRot = aRot; vVar = aVar; vA = mix(1.0, tw, small);
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uTex; uniform vec3 uColor;
+      varying float vRot; varying float vVar; varying float vA;
+      void main(){
+        vec2 c = gl_PointCoord - 0.5;
+        float s = sin(vRot), co = cos(vRot);
+        c = mat2(co, -s, s, co) * c + 0.5;
+        if (c.x < 0.0 || c.y < 0.0 || c.x > 1.0 || c.y > 1.0) discard;
+        vec2 cell = vec2(mod(vVar, 2.0), floor(vVar / 2.0));
+        float a = texture2D(uTex, (c + cell) * 0.5).a;
+        if (a < 0.03) discard;
+        gl_FragColor = vec4(uColor, a * vA);
+      }`,
+  });
+  const pts = new THREE.Points(g, mat);
+  pts.frustumCulled = false;
+  pts.renderOrder = -500;
+  return pts;
+}
+
+/* ---------------------------------------------------- drifting particles */
+
+export interface DriftOpts {
+  count: number;
+  rand: Rand;
+  box: [number, number, number]; // extent around the camera
+  color: THREE.ColorRepresentation;
+  size: [number, number];
+  fall?: number; // units per second downward (snow)
+  wander?: number;
+  additive?: boolean;
+  glow: THREE.Texture;
+  yMin?: number;
+  /** keep particles glued near the terrain: pass a coarse height lookup */
+  follow?: boolean;
+  flicker?: number;
+}
+
+/** Particles that wrap around the camera so they are always nearby (snow, fireflies, dust). */
+export function drift(kit: Kit, o: DriftOpts) {
+  const pos: number[] = [], seed: number[] = [], size: number[] = [];
+  for (let i = 0; i < o.count; i++) {
+    pos.push(o.rand() * o.box[0], o.rand() * o.box[1], o.rand() * o.box[2]);
+    seed.push(o.rand());
+    size.push(o.size[0] + o.rand() * (o.size[1] - o.size[0]));
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('aSeed', new THREE.Float32BufferAttribute(seed, 1));
+  g.setAttribute('aSize', new THREE.Float32BufferAttribute(size, 1));
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      ...kit.uniforms,
+      uTex: { value: o.glow },
+      uColor: { value: new THREE.Color(o.color) },
+      uBox: { value: new THREE.Vector3(...o.box) },
+      uCenter: { value: new THREE.Vector3() },
+      uFall: { value: o.fall ?? 0 },
+      uWander: { value: o.wander ?? 0.5 },
+      uFlicker: { value: o.flicker ?? 0 },
+      uYBase: { value: o.yMin ?? 0 },
+    },
+    transparent: true,
+    depthWrite: false,
+    blending: o.additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+    vertexShader: /* glsl */ `
+      uniform float uTime; uniform float uPixelRatio; uniform vec3 uBox; uniform vec3 uCenter; uniform float uFall; uniform float uWander; uniform float uFlicker; uniform float uYBase;
+      attribute float aSeed; attribute float aSize;
+      varying float vA;
+      void main(){
+        vec3 p = position;
+        p.y -= uTime * uFall * (0.6 + aSeed * 0.8);
+        p.x += sin(uTime * 0.5 + aSeed * 31.0) * uWander + uTime * uFall * 0.15;
+        p.z += cos(uTime * 0.37 + aSeed * 17.0) * uWander;
+        p.y += sin(uTime * 0.8 + aSeed * 11.0) * uWander * 0.5;
+        // wrap into a box centred on the camera
+        vec3 lo = uCenter - uBox * 0.5;
+        p = lo + mod(p - lo, uBox);
+        p.y = max(p.y, uYBase);
+        vec4 mv = viewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        float dist = -mv.z;
+        gl_PointSize = aSize * uPixelRatio * 60.0 / max(dist, 0.5);
+        float edge = 1.0 - smoothstep(0.35, 0.5, length((p - uCenter).xz / uBox.xz));
+        float fl = mix(1.0, 0.5 + 0.5 * sin(uTime * (1.5 + aSeed * 3.0) + aSeed * 50.0), uFlicker);
+        vA = edge * fl;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D uTex; uniform vec3 uColor;
+      varying float vA;
+      void main(){
+        float a = texture2D(uTex, gl_PointCoord).a * vA;
+        if (a < 0.01) discard;
+        gl_FragColor = vec4(uColor, a);
+      }`,
+  });
+  const pts = new THREE.Points(g, mat);
+  pts.frustumCulled = false;
+  return pts;
+}
