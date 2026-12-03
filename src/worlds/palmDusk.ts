@@ -1,12 +1,13 @@
 import * as THREE from 'three';
 import { makeKit, skyDome, silhouette, groundMaterial, waterMaterial, stars, cloudLayer, outlineMaterial, addOutlines, type CloudItem } from '../engine/materials';
 import { palm, terrain, merge, placed, instanced, scatter, taperedTube } from '../engine/geo';
-import { frondTexture, frondTextureAnime, grassTexture, splatAtlas, cloudAtlas, leafCluster } from '../engine/textures';
+import { frondTexture, frondTextureAnime, grassTexture, splatAtlas, cloudAtlas, leafCluster, barkTexture, detailTexture } from '../engine/textures';
 import { rng, simplex2, fbm2, smoothstep, range } from '../engine/noise';
 import { flock, circle } from './common';
 import { bush, rock, foliageBall } from './flora';
 import { crab, dolphins, wanderer, type Creature } from './fauna';
 import type { BuildCtx, Interactable, World } from '../engine/types';
+import { grassField, bakeField, meshHeight } from '../engine/grass';
 
 /*
  * Palm Dusk: palms against a sky that runs from royal blue down to crimson.
@@ -122,9 +123,14 @@ const GROUND_ANIME = /* glsl */ `
 vec3 groundColor(vec3 wp, vec3 n, vec3 v){
   float dd = wp.x - coastX(wp.z) + 1.6;  // 0 at the waterline, negative on land
   float s = fbm(wp.xz * 0.3);
-  vec3 grass = vec3(0.05, 0.065, 0.04) + (s - 0.5) * 0.035;
+  vec4 gd = texture2D(uGDetail, wp.xz * 0.09);
+  vec3 soil = vec3(0.07, 0.075, 0.035) * (0.8 + 0.4 * gd.g);
+  vec3 turf = vec3(0.19, 0.25, 0.08) * (0.78 + 0.3 * gd.g + 0.25 * texture2D(uGDetail, wp.xz * vec2(0.6, 0.15)).b) + (s - 0.5) * 0.05;
+  vec3 grass = mix(soil, turf, lawnFar(wp));
   float rip = sin(dot(wp.xz, vec2(0.8, 0.6)) * 5.0 + vnoise(wp.xz * 0.7) * 6.0);
-  vec3 sand = vec3(0.4, 0.25, 0.18) * (0.94 + rip * 0.04) + (vnoise(wp.xz * 9.0) - 0.5) * 0.04;
+  vec4 dt = texture2D(uGDetail, wp.xz * 0.6);
+  vec4 dt2 = texture2D(uGDetail, wp.xz * 0.07);
+  vec3 sand = vec3(0.42, 0.27, 0.19) * (0.92 + rip * 0.04) * (0.88 + 0.22 * dt.r) * (0.9 + 0.2 * dt2.g);
   float beach = smoothstep(-22.0, -12.0, dd);
   vec3 c = mix(grass, sand, beach);
   vec3 L = normalize(vec3(uSunDir.x, 0.3, uSunDir.z));
@@ -202,8 +208,25 @@ export default function build(ctx: BuildCtx): World {
   const kit = A
     ? makeKit(SKY_ANIME, { uSunDir: { value: sunDir }, uCoast: { value: coastTex } }, [45, 260], low)
     : makeKit(SKY_PASTEL, { uSunDir: { value: sunDir } }, [38, 230], low);
+  (kit.uniforms.uShadowTint.value as THREE.Color).setRGB(0.52, 0.48, 0.7);
+  if (A) kit.uniforms.uGDetail.value = detailTexture();
 
-  scene.add(new THREE.Mesh(terrain(heightAt, 640, low ? 128 : 176, 40, -20), groundMaterial(kit, A ? GROUND_ANIME : GROUND_PASTEL, A ? 0.55 : 0.42)));
+  const tSegs = low ? 128 : 176;
+  scene.add(new THREE.Mesh(terrain(heightAt, 640, tSegs, 40, -20), groundMaterial(kit, A ? GROUND_ANIME : GROUND_PASTEL, A ? 0.55 : 0.42)));
+  const bladeCount = A ? (low ? 0 : ctx.isTouch ? 26000 : 64000) : 0;
+  let lawn: ReturnType<typeof grassField> | null = null;
+  if (bladeCount) {
+    const surf = meshHeight(heightAt, 640, tSegs, 40, -20);
+    const field = bakeField(surf, (x, z) => smoothstep(-11, -19, x - coastX(z)), -20, -20, 280, 320);
+    lawn = grassField(kit, {
+      field, count: bladeCount, patch: ctx.isTouch ? 26 : 36, height: [0.2, 0.55], width: 0.055,
+      root: '#0b170a', tip: '#56722a', dry: '#9a8640', trans: '#5a4214', light: sunDir, fogMax: 0.7,
+    });
+    scene.add(lawn.mesh);
+    kit.uniforms.uLawnR.value = (ctx.isTouch ? 26 : 36) * 0.5;
+    kit.uniforms.uLawnTex.value = field.tex;
+    kit.uniforms.uLawnRect.value = field.rect;
+  }
 
   const sea = new THREE.Mesh(
     new THREE.PlaneGeometry(3200, 3200).rotateX(-Math.PI / 2),
@@ -267,10 +290,10 @@ export default function build(ctx: BuildCtx): World {
   const frondTex = A ? frondTextureAnime() : frondTexture();
   const sway = { sway: 0.35, swayHeight: 12, swayFreq: 0.9 };
   const trunkLook = A
-    ? { color: '#584334', shade: '#160f12', hi: '#9a6e4c', light: sunDir, rim: '#ff9a50', rimPower: 2.6, rings: 46, fogMax: 0.8, grain: 0.02 }
+    ? { color: '#5c4636', shade: '#160f12', hi: '#a0724e', light: sunDir, rim: '#ff9a50', rimPower: 2.6, rings: 46, fogMax: 0.8, grain: 0.0, detail: { tex: barkTexture(), repeat: [10, 2] as [number, number], amount: 0.45 } }
     : { color: '#120d14', fogMax: 0.8, grain: 0.02 };
   const frondLook = A
-    ? { color: '#3a5424', shade: '#0b150d', hi: '#8c8436', light: sunDir, trans: '#4a3a0e', rim: '#ffa850', rimPower: 3, mapShade: [0.45, 1.15] as [number, number], fogMax: 0.8, grain: 0.0 }
+    ? { color: '#3a5424', shade: '#0b150d', hi: '#8c8436', light: sunDir, trans: '#4a3a0e', rim: '#ffa850', rimPower: 3, mapShade: [0.45, 1.15] as [number, number], fogMax: 0.8, grain: 0.0, vertexColors: true }
     : { color: '#110c13', fogMax: 0.8, grain: 0.02 };
   const nutMat = A
     ? silhouette(kit, { color: '#5a6a24', shade: '#1a1e10', hi: '#9a8a3a', light: sunDir, rim: '#ffb060', fogMax: 0.8, merged: true, ...{ sway: 0.35, swayHeight: 12, swayFreq: 0.9 } })
@@ -309,7 +332,7 @@ export default function build(ctx: BuildCtx): World {
     const p = palm(rand, {
       height: h, lean, bow,
       rBase: small ? 0.09 : 0.22 + h * 0.012, rTop: small ? 0.05 : 0.13,
-      fronds: small ? 7 : 9, frondLen: small ? 1.4 : 2.2 + h * 0.1, droop: small ? 0.5 : 0.7,
+      fronds: small ? 7 : A ? 12 : 9, frondLen: small ? 1.4 : 2.2 + h * 0.1, droop: small ? 0.5 : 0.7,
     });
     const y = heightAt(x, z) - 0.2;
     heroTrunks.push(placed(p.trunk, x, y, z, ry));
@@ -323,7 +346,7 @@ export default function build(ctx: BuildCtx): World {
     if (!small) colliders.push(circle(x, z, 0.45));
   }
   scene.add(new THREE.Mesh(merge(heroTrunks, ['aOrigin']), trunkMatM));
-  scene.add(new THREE.Mesh(merge(heroFronds, ['aOrigin']), frondMatM));
+  scene.add(new THREE.Mesh(merge(heroFronds, ['aOrigin', 'color']), frondMatM));
 
   // The swing palm leans out over the beach toward the sunken sun.
   const swingBase = new THREE.Vector3(coastX(-24) - 14, 0, -24);
@@ -340,7 +363,7 @@ export default function build(ctx: BuildCtx): World {
   });
   const swingYaw = 0.3;
   scene.add(new THREE.Mesh(merge([placed(swingPalm.trunk, swingBase.x, swingBase.y, swingBase.z, swingYaw)], ['aOrigin']), trunkMatM));
-  scene.add(new THREE.Mesh(merge([placed(swingPalm.fronds, swingBase.x, swingBase.y, swingBase.z, swingYaw)], ['aOrigin']), frondMatM));
+  scene.add(new THREE.Mesh(merge([placed(swingPalm.fronds, swingBase.x, swingBase.y, swingBase.z, swingYaw)], ['aOrigin', 'color']), frondMatM));
   if (swingPalm.nuts && A) heroNuts.push(placed(swingPalm.nuts, swingBase.x, swingBase.y, swingBase.z, swingYaw));
   if (nutMat && heroNuts.length) scene.add(new THREE.Mesh(merge(heroNuts, ['aOrigin']), nutMat));
   colliders.push(circle(swingBase.x, swingBase.z, 0.55));
@@ -358,7 +381,7 @@ export default function build(ctx: BuildCtx): World {
     { height: 2.2, lean: 0.3, bow: 0.1 },
   ].map((v) => {
     const small = v.height < 3;
-    return palm(rand, { ...v, rBase: small ? 0.1 : 0.24, rTop: small ? 0.06 : 0.13, fronds: small ? 7 : 9, frondLen: small ? 1.5 : 3.2, droop: 0.75 });
+    return palm(rand, { ...v, rBase: small ? 0.1 : 0.24, rTop: small ? 0.06 : 0.13, fronds: small ? 7 : A ? 11 : 9, frondLen: small ? 1.5 : 3.2, droop: 0.75 });
   });
 
   const heroXZ: [number, number][] = hero.map(([x, z]) => [x, z]);
@@ -419,7 +442,7 @@ export default function build(ctx: BuildCtx): World {
 
   /* ------------------------------------------------------------- the beach */
   const rockMat = A
-    ? silhouette(kit, { color: '#4a3228', shade: '#1a1014', light: sunDir, rim: '#ff9a55', rimPower: 2, fogMax: 0.8 })
+    ? silhouette(kit, { color: '#5a4034', shade: '#1a1014', hi: '#9a6a4e', light: sunDir, rim: '#ff9a55', rimPower: 2, fogMax: 0.8, triplanar: 0.35 })
     : silhouette(kit, { color: '#120d14', fogMax: 0.75 });
   const rockGeos: THREE.BufferGeometry[] = [];
   for (let i = 0; i < 18; i++) {
@@ -464,7 +487,7 @@ export default function build(ctx: BuildCtx): World {
     if (x > coastX(z) - 10) continue;
     tufts.push({ x, y: heightAt(x, z) - 0.05, z, ry: rand() * Math.PI, s: 0.5 + rand() * 0.8, sy: 0.6 + rand() * 0.8 });
   }
-  scene.add(instanced(grassGeo, grassMat, tufts));
+  if (!lawn) scene.add(instanced(grassGeo, grassMat, tufts));
 
   /* ------------------------------------------------------------- the swing */
   const swing = new THREE.Group();
@@ -520,8 +543,11 @@ export default function build(ctx: BuildCtx): World {
   const inkLine = outlineMaterial('#1a0a08', 0.012);
   const crabMats = A
     ? {
-        body: silhouette(kit, { color: '#b5442a', shade: '#4a1712', light: sunDir, rim: '#ffb070', fogMax: 0.8 }),
-        eye: silhouette(kit, { color: '#0a0606', fogMax: 0.8 }),
+        body: silhouette(kit, { color: '#c4502e', shade: '#4a1712', hi: '#f08a50', under: '#e8b080', light: sunDir, rim: '#ffb070', fogMax: 0.8 }),
+        accent: silhouette(kit, { color: '#d85a32', shade: '#561a12', hi: '#ff9a60', light: sunDir, rim: '#ffb070', fogMax: 0.8 }),
+        dark: silhouette(kit, { color: '#2a1410', shade: '#100606', light: sunDir, fogMax: 0.8 }),
+        eye: silhouette(kit, { color: '#0a0606', fogMax: 0.8, shadow: false }),
+        glint: silhouette(kit, { color: '#ffffff', fogMax: 0.8, shadow: false }),
       }
     : { body: silhouette(kit, { color: '#120d14', fogMax: 0.75 }) };
   const critters: Creature[] = [];
@@ -546,7 +572,11 @@ export default function build(ctx: BuildCtx): World {
   }
 
   const dolphinMat = A
-    ? { body: silhouette(kit, { color: '#41506a', shade: '#121826', light: sunDir, rim: '#ffb070', rimPower: 2, fogMax: 0.9 }) }
+    ? {
+        body: silhouette(kit, { color: '#4a5a76', shade: '#141a2a', hi: '#7a8aa6', under: '#c8c0cc', light: sunDir, rim: '#ffb070', rimPower: 2, fogMax: 0.9 }),
+        eye: silhouette(kit, { color: '#05050a', fogMax: 0.9, shadow: false }),
+        glint: silhouette(kit, { color: '#ffffff', fogMax: 0.9, shadow: false }),
+      }
     : { body: silhouette(kit, { color: '#120d14', fogMax: 0.85 }) };
   const pod = dolphins(dolphinMat, rand, 3, { x0: 70, x1: 150, z0: -90, z1: 40 });
   if (A) addOutlines(pod.group, outlineMaterial('#0a0a14', 0.02));
@@ -572,9 +602,11 @@ export default function build(ctx: BuildCtx): World {
       ? { warp: 0, grain: 0, vignette: 0.24, bloom: 0.7, threshold: 0.8, saturation: 1.1, rays: 0.55, flare: 0.8, lightColor: '#ffc880' }
       : { warp: 1.1, grain: 0.5, vignette: 0.2 },
     lightDir: sunDir,
+    shadowDir: A ? new THREE.Vector3(sunDir.x, 0, sunDir.z).normalize().multiplyScalar(Math.cos((20 * Math.PI) / 180)).setY(Math.sin((20 * Math.PI) / 180)) : undefined,
     followCamera: follow,
     update(t, dt, f) {
       birds.update(t, dt);
+      lawn?.update(f.camera.position);
       pod.update(dt);
       for (const c of critters) c.update(t, dt, f.playerPos);
       swingAmp += (swingTarget - swingAmp) * (1 - Math.exp(-dt * 0.6));

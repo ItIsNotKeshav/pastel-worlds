@@ -19,7 +19,7 @@ Each world starts from the exact view of the original drawing. Six glowing memor
 Every world can be drawn two ways, switched live with the Pastel / Anime toggle (or **T**) without losing your place:
 
 - **Pastel** stays close to the original drawings: soft crayon-stroke skies, flat silhouettes and a light paper grain.
-- **Anime** is a painted-background look: hand-built cumulus clouds with silver linings, coconut palms with ringed trunks, leafy bushes, snow-laden firs, three-tone cel shading with rim light, outlined animals, light shafts and lens flare, sun glitter and surf foam on the sea, snow sparkle and bloom.
+- **Anime** is a painted-background look: hand-built cumulus clouds with silver linings, coconut palms with bark-textured trunks and dead fronds, rooted gnarled trees, snow-laden firs, a wind-blown field of individual grass blades, soft real-time shadows, three-tone cel shading with rim light, sculpted outlined animals with jointed legs and glossy eyes, light shafts and lens flare, sun glitter and surf foam on the sea, snow sparkle and bloom.
 
 ### Anime screenshots
 
@@ -44,7 +44,9 @@ For comparison, the pastel style:
 
 - [Astro](https://astro.build) for static pages and image optimisation; each world is a code-split chunk loaded only on its page.
 - [Three.js](https://threejs.org) with custom unlit shaders: skies, distance fog that fades into the sky behind each object, instanced palms, pines, grass and flowers, and two final passes: a "paper" pass for pastel, a two-level bloom and grade for anime.
-- Clouds come from a procedurally painted atlas drawn as billboards in one draw call; animals are built from primitives and baked per material. A frame stays around 50 to 100 draw calls.
+- Clouds come from a procedurally painted atlas drawn as billboards in one draw call. Animals are sculpted in code from tapered tubes, lathes and extruded fins, with two-joint legs driving a walk cycle, and baked per material.
+- Anime grass is up to 64,000 GPU-instanced blades that follow the player and read terrain height and density from a baked texture; the ground beneath blends into matching turf so the patch edge doesn't show. Bark, sand, soil and snow get tiling procedural detail textures.
+- Shadows use a custom cascade-free shadow map that follows the player, with soft filtered edges (high quality only, `?noshadow` turns them off). A frame stays around 110 to 180 draw calls in anime and well under that in pastel.
 - Ambient sound is synthesised with the Web Audio API, so there are no audio files.
 - Resolution adapts at runtime to keep frame times smooth on slower phones.
 

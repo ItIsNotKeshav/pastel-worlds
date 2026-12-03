@@ -1,13 +1,14 @@
 import * as THREE from 'three';
 import { makeKit, skyDome, silhouette, groundMaterial, waterMaterial, stars, drift, cloudLayer, outlineMaterial, addOutlines, type CloudItem } from '../engine/materials';
 import { terrain, merge, placed, gnarledTree, taperedTube, instanced } from '../engine/geo';
-import { splatAtlas, glowTexture, grassTexture, cloudAtlas, leafCluster } from '../engine/textures';
+import { splatAtlas, glowTexture, grassTexture, cloudAtlas, leafCluster, barkTexture, detailTexture } from '../engine/textures';
 import { rng, simplex2, fbm2, smoothstep, range } from '../engine/noise';
 import { circle, flock } from './common';
 import { MOON } from '../engine/glsl';
 import { mushroom, flower, lilyPad, bush, foliageBall } from './flora';
-import { deer, hare, wanderer, type Creature } from './fauna';
+import { deer, hare, wanderer, ball, cone, bake, type Creature } from './fauna';
 import type { BuildCtx, Interactable, World } from '../engine/types';
+import { grassField, bakeField, meshHeight } from '../engine/grass';
 
 /*
  * Owl Moon: an old twisted tree on a hill, its great branch curling across a
@@ -97,7 +98,11 @@ vec3 fogColor(vec3 dir){ return baseSky(normalize(vec3(dir.x, 0.05, dir.z))) * 0
 const GROUND_ANIME = /* glsl */ `
 vec3 groundColor(vec3 wp, vec3 n, vec3 v){
   float s = fbm(wp.xz * 0.25);
-  vec3 base = vec3(0.075, 0.045, 0.11) + (s - 0.5) * 0.04;
+  vec4 dt = texture2D(uGDetail, wp.xz * 0.12);
+  vec4 dt2 = texture2D(uGDetail, wp.xz * 0.9);
+  vec3 base = vec3(0.1, 0.06, 0.15) * (0.75 + 0.4 * dt.g) * (0.9 + 0.2 * dt2.r) + (s - 0.5) * 0.03;
+  vec3 turf = vec3(0.2, 0.12, 0.31) * (0.75 + 0.3 * dt.g + 0.25 * texture2D(uGDetail, wp.xz * vec2(0.6, 0.15)).b) + (s - 0.5) * 0.05;
+  base = mix(base, turf, lawnFar(wp));
   vec3 L = normalize(vec3(uMoonDir.x, 0.4, uMoonDir.z));
   float ndl = dot(n, L);
   base *= 0.7 + 0.5 * clamp(ndl * 0.5 + 0.5, 0.0, 1.0);
@@ -118,6 +123,9 @@ export default function build(ctx: BuildCtx): World {
   const moonDir = new THREE.Vector3(0, Math.sin(el), -Math.cos(el));
   const moonR = 0.245;
   const kit = makeKit(A ? SKY_ANIME : SKY, { uMoonDir: { value: moonDir }, uMoonR: { value: moonR } }, A ? [35, 230] : [30, 210], low);
+  (kit.uniforms.uShadowTint.value as THREE.Color).setRGB(0.6, 0.5, 0.72);
+  if (A) kit.uniforms.uGDetail.value = detailTexture();
+  const bark = A ? barkTexture() : null;
 
   /* ------------------------------------------------------------ terrain */
   const TREE = { x: -8.6, z: -12.8 };
@@ -134,7 +142,26 @@ export default function build(ctx: BuildCtx): World {
   const g0 = heightAt(0, 0);
   const pondLevel = heightAt(POND.x, POND.z) + 1.25;
 
-  scene.add(new THREE.Mesh(terrain(heightAt, 520, low ? 130 : 170), groundMaterial(kit, A ? GROUND_ANIME : GROUND, 0.75)));
+  const tSegs = low ? 130 : 170;
+  scene.add(new THREE.Mesh(terrain(heightAt, 520, tSegs), groundMaterial(kit, A ? GROUND_ANIME : GROUND, 0.75)));
+  const bladeCount = A ? (low ? 0 : ctx.isTouch ? 26000 : 64000) : 0;
+  let lawn: ReturnType<typeof grassField> | null = null;
+  if (bladeCount) {
+    const surf = meshHeight(heightAt, 520, tSegs);
+    const field = bakeField(
+      surf,
+      (x, z) => smoothstep(pondLevel + 0.05, pondLevel + 0.35, surf(x, z)) * (0.55 + 0.45 * smoothstep(1.2, 4, Math.hypot(x - TREE.x, z - TREE.z))),
+      0, 0, 260, 320,
+    );
+    lawn = grassField(kit, {
+      field, count: bladeCount, patch: ctx.isTouch ? 26 : 36, height: [0.25, 0.68], width: 0.055,
+      root: '#0a0614', tip: '#52307a', dry: '#8a6a9a', trans: '#4a2058', light: moonDir, fogMax: 0.75,
+    });
+    scene.add(lawn.mesh);
+    kit.uniforms.uLawnR.value = (ctx.isTouch ? 26 : 36) * 0.5;
+    kit.uniforms.uLawnTex.value = field.tex;
+    kit.uniforms.uLawnRect.value = field.rect;
+  }
   const pond = new THREE.Mesh(new THREE.CircleGeometry(POND.r + 3.5, 40).rotateX(-Math.PI / 2), waterMaterial(kit, A ? { tint: '#efe4ff', dark: 0.2, waveAmp: 0.08, scale: 2.2, stroke: 0.3 } : { tint: '#f2e6f6', dark: 0.25, waveAmp: 0.12, scale: 2.2 }));
   pond.position.set(POND.x, pondLevel, POND.z);
   scene.add(pond);
@@ -203,6 +230,15 @@ export default function build(ctx: BuildCtx): World {
     { pts: [V(TREE.x, baseY + 7.5, TREE.z), V(TREE.x - 2, baseY + 9, TREE.z - 2.5), V(TREE.x - 3.5, baseY + 9.5, TREE.z - 5.5), V(TREE.x - 4, baseY + 11, TREE.z - 8)], r0: 0.35, r1: 0.1, twigs: 4 },
     { pts: [V(TREE.x, baseY + 10, TREE.z), V(TREE.x - 1.2, baseY + 12, TREE.z + 1.5), V(TREE.x - 2.2, baseY + 14, TREE.z + 2.5)], r0: 0.25, r1: 0.07, twigs: 3 },
   ];
+  // surface roots gripping the hill
+  for (let k = 0; k < 6; k++) {
+    const a = (k / 6) * Math.PI * 2 + 0.4;
+    const L = 2.4 + (k % 3) * 0.7;
+    limbs.push({
+      pts: [V(TREE.x, baseY + 1.6, TREE.z), V(TREE.x + Math.cos(a) * L * 0.35, baseY + 0.6, TREE.z + Math.sin(a) * L * 0.35), V(TREE.x + Math.cos(a) * L * 0.75, baseY + 0.15, TREE.z + Math.sin(a) * L * 0.75), V(TREE.x + Math.cos(a) * L, baseY - 0.4, TREE.z + Math.sin(a) * L)],
+      r0: 0.42, r1: 0.06, twigs: 0,
+    });
+  }
   const treeGeos: THREE.BufferGeometry[] = [];
   for (const L of limbs) {
     const curve = new THREE.CatmullRomCurve3(L.pts, false, 'catmullrom', 0.5);
@@ -216,52 +252,87 @@ export default function build(ctx: BuildCtx): World {
     }
   }
   const barkMat = A
-    ? silhouette(kit, { color: '#2a1c2a', shade: '#09060c', hi: '#4a3450', light: moonDir, rim: '#b07ae0', rimPower: 2.4, bark: true, fogMax: 0.7, grain: 0.0, sway: 0.05, swayHeight: 14 })
+    ? silhouette(kit, { color: '#342434', shade: '#09060c', hi: '#5a4060', light: moonDir, rim: '#b07ae0', rimPower: 2.4, detail: { tex: bark!, repeat: [5, 2], amount: 0.55 }, fogMax: 0.7, grain: 0.0, sway: 0.05, swayHeight: 14 })
     : silhouette(kit, { color: '#0c0810', fogMax: 0.7, grain: 0.05, sway: 0.05, swayHeight: 14 });
   const tree = new THREE.Mesh(merge(treeGeos), barkMat);
   scene.add(tree);
 
   /* ------------------------------------------------------------- the owl */
   const owl = new THREE.Group();
+  owl.name = 'owl';
   const inkM = A
-    ? silhouette(kit, { color: '#241820', shade: '#0c070c', light: moonDir, rim: '#c890e8', rimPower: 2.2, fogMax: 0.6 })
+    ? silhouette(kit, { color: '#3e2c2c', shade: '#0e080c', hi: '#6e5452', under: '#8a7262', light: moonDir, rim: '#d49af0', rimPower: 2.2, fogMax: 0.6 })
     : silhouette(kit, { color: '#0a0710', fogMax: 0.6 });
-  const body = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 10), inkM);
-  body.scale.set(1, 1.35, 0.9);
-  body.position.y = 0.22;
+  const discM = A ? silhouette(kit, { color: '#9c8274', shade: '#3a2830', hi: '#c8aa98', light: moonDir, rim: '#e0b0ff', fogMax: 0.6 }) : inkM;
+  const chestM = A ? silhouette(kit, { color: '#8a7062', shade: '#3e2c32', hi: '#b89a88', light: moonDir, rim: '#e0b0ff', fogMax: 0.6 }) : inkM;
+  const featherM = A ? silhouette(kit, { color: '#2c2024', shade: '#080508', hi: '#54403e', light: moonDir, rim: '#c890e8', rimPower: 2.4, fogMax: 0.6 }) : inkM;
+  const beakM = A ? silhouette(kit, { color: '#5a4c44', shade: '#1a1214', hi: '#a89078', light: moonDir, fogMax: 0.6 }) : inkM;
+  const V3 = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
+  // body: egg with a fuller chest, chest panel and talons gripping the twig
+  const body = new THREE.Group();
+  body.add(ball(0.2, inkM, V3(0, 0.22, 0), V3(1, 1.35, 0.92), 22));
+  if (A) body.add(ball(0.15, chestM, V3(0, 0.2, 0.075), V3(0.95, 1.4, 0.62), 18));
+  for (const s of [-1, 1]) {
+    for (let k = -1; k <= 1; k++) body.add(cone(0.012, 0.06, beakM, V3(s * 0.06 + k * 0.016, -0.03, 0.05), 2.2, k * 0.25, 5));
+    body.add(ball(0.035, A ? chestM : inkM, V3(s * 0.06, 0.0, 0.03), V3(1, 0.8, 1.2), 8));
+  }
+  bake(body);
   const headG = new THREE.Group();
   headG.position.y = 0.5;
-  const headM = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 10), inkM);
-  headM.scale.set(1.1, 0.95, 1);
-  const tuftGeo = new THREE.ConeGeometry(0.045, 0.14, 5);
-  const tl = new THREE.Mesh(tuftGeo, inkM);
-  tl.position.set(-0.08, 0.15, 0);
-  tl.rotation.z = 0.35;
-  const tr = new THREE.Mesh(tuftGeo, inkM);
-  tr.position.set(0.08, 0.15, 0);
-  tr.rotation.z = -0.35;
-  const eyeMat = new THREE.MeshBasicMaterial({ color: '#ffcf52' });
-  const eyeGeo = new THREE.CircleGeometry(0.036, 12);
-  const el1 = new THREE.Mesh(eyeGeo, eyeMat);
-  el1.position.set(-0.058, 0.02, 0.142);
-  const el2 = new THREE.Mesh(eyeGeo, eyeMat);
-  el2.position.set(0.058, 0.02, 0.142);
-  headG.add(headM, tl, tr, el1, el2);
-  const wingGeo = new THREE.SphereGeometry(1, 10, 8);
+  headG.add(ball(0.15, inkM, V3(0, 0, 0), V3(1.12, 0.95, 1), 22));
+  for (const s of [-1, 1]) {
+    if (A) headG.add(ball(0.072, discM, V3(s * 0.058, 0.005, 0.095), V3(1, 1.05, 0.42), 16));
+    for (let k = 0; k < 2; k++) {
+      const tuft = cone(0.04 - k * 0.012, 0.15 - k * 0.03, k ? featherM : inkM, V3(s * (0.085 + k * 0.02), 0.14 - k * 0.01, -0.01 - k * 0.02), -0.15, -s * (0.35 + k * 0.25), 6);
+      headG.add(tuft);
+    }
+  }
+  headG.add(cone(0.02, 0.06, beakM, V3(0, -0.03, 0.152), Math.PI - 0.45, 0, 7));
+  bake(headG);
+  const eyeMat = new THREE.MeshBasicMaterial({ color: A ? '#ffb43a' : '#ffcf52' });
+  const pupilMat = new THREE.MeshBasicMaterial({ color: '#050305' });
+  const glintMat = new THREE.MeshBasicMaterial({ color: '#ffffff' });
+  const mkEye = (s: number) => {
+    const g = new THREE.Group();
+    g.position.set(s * 0.058, 0.02, 0.135);
+    if (A) {
+      g.add(ball(0.034, eyeMat, V3(0, 0, 0), V3(1, 1, 0.45), 14));
+      g.add(ball(0.019, pupilMat, V3(0, 0, 0.011), V3(1, 1, 0.4), 10));
+      g.add(ball(0.006, glintMat, V3(s * -0.008, 0.009, 0.017), V3(1, 1, 1), 6));
+    } else {
+      const c = new THREE.Mesh(new THREE.CircleGeometry(0.036, 14), eyeMat);
+      c.position.z = 0.012;
+      g.add(c);
+    }
+    headG.add(g);
+    return g;
+  };
+  const el1 = mkEye(-1);
+  const el2 = mkEye(1);
+  // wings: covert shell plus a fan of primary feathers that spread when flapping
   const mkWing = (side: number) => {
     const pivot = new THREE.Group();
     pivot.position.set(side * 0.17, 0.36, -0.02);
-    const w = new THREE.Mesh(wingGeo, inkM);
-    w.scale.set(0.055, 0.26, 0.17);
-    w.position.y = -0.2;
+    const w = ball(1, inkM, V3(0, -0.18, 0), V3(0.06, 0.25, 0.17), 14);
     pivot.add(w);
+    for (let k = 0; k < 5; k++) {
+      const f = ball(1, featherM, V3(side * 0.005, -0.3 - k * 0.012, -0.06 - k * 0.035), V3(0.022, 0.15, 0.045), 8);
+      f.rotation.x = 0.25 + k * 0.08;
+      pivot.add(f);
+    }
+    bake(pivot);
     return pivot;
   };
   const wingL = mkWing(-1);
   const wingR = mkWing(1);
-  const tail = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.2, 5), inkM);
-  tail.position.set(0, 0.02, -0.12);
-  tail.rotation.x = 2.6;
+  const tail = new THREE.Group();
+  tail.position.set(0, 0.04, -0.13);
+  for (let k = -2; k <= 2; k++) {
+    const f = ball(1, featherM, V3(k * 0.022, -0.06, -0.02), V3(0.025, 0.11, 0.018), 8);
+    f.rotation.set(-0.5, 0, k * 0.12);
+    tail.add(f);
+  }
+  bake(tail);
   owl.add(body, headG, wingL, wingR, tail);
   owl.scale.setScalar(1.35);
   if (A) addOutlines(owl, outlineMaterial('#060308', 0.012));
@@ -300,7 +371,7 @@ export default function build(ctx: BuildCtx): World {
 
   /* ------------------------------------------------------- more old trees */
   const variants = [0, 1, 2].map((i) =>
-    gnarledTree(rng(300 + i), { depth: 4, length: 4.2 + i * 0.6, radius: 0.32, twist: 0.75, upBias: 0.18, children: [2, 3], spread: [22, 50], droop: 0.05 }),
+    gnarledTree(rng(300 + i), { depth: 4, length: 4.2 + i * 0.6, radius: 0.32, twist: 0.75, upBias: 0.18, children: [2, 3], spread: [22, 50], droop: 0.05, roots: A ? 5 : 0 }),
   );
   const items: { x: number; y: number; z: number; ry: number; s: number }[][] = [[], [], []];
   const colliders: { x: number; z: number; r: number }[] = [circle(TREE.x, TREE.z, 1.2)];
@@ -317,7 +388,7 @@ export default function build(ctx: BuildCtx): World {
     colliders.push(circle(x, z, 0.4 * s));
   }
   const oldMat = A
-    ? silhouette(kit, { color: '#22161f', shade: '#09060c', light: moonDir, rim: '#8a5cb8', rimPower: 2.6, bark: true, fogMax: 0.85, sway: 0.06, swayHeight: 8 })
+    ? silhouette(kit, { color: '#2c1e2a', shade: '#09060c', light: moonDir, rim: '#8a5cb8', rimPower: 2.6, detail: { tex: bark!, repeat: [3, 1.5], amount: 0.5 }, fogMax: 0.85, sway: 0.06, swayHeight: 8 })
     : silhouette(kit, { color: '#0c0810', fogMax: 0.85, sway: 0.06, swayHeight: 8 });
   variants.forEach((g, i) => items[i].length && scene.add(instanced(g, oldMat, items[i])));
 
@@ -344,7 +415,7 @@ export default function build(ctx: BuildCtx): World {
     const big = Math.hypot(x - TREE.x, z - TREE.z) < 6;
     tufts.push({ x, y: heightAt(x, z) - 0.05, z, ry: rand() * Math.PI, s: (big ? 1.2 : 0.6) + rand() * 0.7, sy: 0.7 + rand() * 0.9 });
   }
-  scene.add(instanced(grassGeo, grassMat, tufts));
+  if (!lawn) scene.add(instanced(grassGeo, grassMat, tufts));
 
   /* ------------------------------------------------------------ fireflies */
   const flies = drift(kit, {
@@ -433,9 +504,13 @@ export default function build(ctx: BuildCtx): World {
   const critters: Creature[] = [];
   const fur = A
     ? {
-        body: silhouette(kit, { color: '#6a4a3e', shade: '#24161a', light: moonDir, rim: '#d0a0ff', rimPower: 2.4, fogMax: 0.75 }),
-        accent: silhouette(kit, { color: '#e8dcea', shade: '#6a5878', light: moonDir, fogMax: 0.75 }),
-        eye: silhouette(kit, { color: '#050306', fogMax: 0.75 }),
+        body: silhouette(kit, { color: '#8a5a40', shade: '#2a1818', hi: '#b47a56', under: '#e6d6c4', light: moonDir, rim: '#d0a0ff', rimPower: 2.4, fogMax: 0.75 }),
+        accent: silhouette(kit, { color: '#f0e8ec', shade: '#6a5878', light: moonDir, fogMax: 0.75 }),
+        dark: silhouette(kit, { color: '#24161a', shade: '#0a0608', light: moonDir, fogMax: 0.75 }),
+        horn: silhouette(kit, { color: '#9a8474', shade: '#3a2c2c', hi: '#d0bca8', light: moonDir, rim: '#d0a0ff', fogMax: 0.75 }),
+        inner: silhouette(kit, { color: '#d8a0a0', shade: '#6a4450', light: moonDir, fogMax: 0.75, shadow: false }),
+        eye: silhouette(kit, { color: '#050306', fogMax: 0.75, shadow: false }),
+        glint: silhouette(kit, { color: '#ffffff', fogMax: 0.75, shadow: false }),
       }
     : { body: silhouette(kit, { color: '#0a0710', fogMax: 0.7 }) };
   const dry = (x: number, z: number) => Math.hypot(x - POND.x, z - POND.z) > POND.r + 0.5;
@@ -447,9 +522,11 @@ export default function build(ctx: BuildCtx): World {
   }
   const bunny = A
     ? {
-        body: silhouette(kit, { color: '#8a7a86', shade: '#2e2430', light: moonDir, rim: '#e0b0ff', fogMax: 0.75 }),
+        body: silhouette(kit, { color: '#94848e', shade: '#2e2430', hi: '#bcaab6', under: '#ece4ee', light: moonDir, rim: '#e0b0ff', fogMax: 0.75 }),
         accent: silhouette(kit, { color: '#f4eef6', shade: '#7a6c80', light: moonDir, fogMax: 0.75 }),
-        eye: silhouette(kit, { color: '#050306', fogMax: 0.75 }),
+        inner: silhouette(kit, { color: '#ecb8c8', shade: '#7a5060', light: moonDir, fogMax: 0.75, shadow: false }),
+        eye: silhouette(kit, { color: '#050306', fogMax: 0.75, shadow: false }),
+        glint: silhouette(kit, { color: '#ffffff', fogMax: 0.75, shadow: false }),
       }
     : { body: silhouette(kit, { color: '#0a0710', fogMax: 0.7 }) };
   for (let i = 0; i < (low ? 3 : 5); i++) {
@@ -481,10 +558,12 @@ export default function build(ctx: BuildCtx): World {
       ? { warp: 0, grain: 0, vignette: 0.32, bloom: 0.9, threshold: 0.66, saturation: 1.1, rays: 0.32, flare: 0.3, lightColor: '#eccaff' }
       : { warp: 1.1, grain: 0.5, vignette: 0.28 },
     lightDir: moonDir,
+    shadowDir: A ? new THREE.Vector3(moonDir.x, 0, moonDir.z).normalize().multiplyScalar(Math.cos((28 * Math.PI) / 180)).setY(Math.sin((28 * Math.PI) / 180)) : undefined,
     followCamera: follow,
     update(t, dt, f) {
       (flies.material as THREE.ShaderMaterial).uniforms.uCenter.value.set(f.camera.position.x, f.playerPos.y + 2.5, f.camera.position.z);
       bats.update(t, dt);
+      lawn?.update(f.camera.position);
       for (const c of critters) c.update(t, dt, f.playerPos);
 
       // owl: blink, follow the player with its head, fly when greeted

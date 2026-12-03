@@ -348,3 +348,106 @@ export function leafCluster() {
   }
   return finish(c);
 }
+
+/** Tileable bark: vertical fissures and ridges; r = shade. */
+export function barkTexture() {
+  const S = 256;
+  const { c, g } = canvas(S, S);
+  const r = rng(91);
+  g.fillStyle = 'rgb(170,170,170)';
+  g.fillRect(0, 0, S, S);
+  for (let i = 0; i < 46; i++) {
+    const x0 = r() * S;
+    const w = 1.5 + r() * 5;
+    const dark = Math.round(40 + r() * 60);
+    for (const ox of [-S, 0, S]) {
+      g.strokeStyle = `rgb(${dark},${dark},${dark})`;
+      g.lineWidth = w;
+      g.beginPath();
+      let x = x0 + ox;
+      g.moveTo(x, -10);
+      for (let y = 0; y <= S + 10; y += 16) {
+        x += (r() - 0.5) * 9;
+        g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+  }
+  for (let i = 0; i < 30; i++) {
+    const x0 = r() * S;
+    const v = Math.round(200 + r() * 55);
+    for (const ox of [-S, 0, S]) {
+      g.strokeStyle = `rgba(${v},${v},${v},0.6)`;
+      g.lineWidth = 1 + r() * 2;
+      g.beginPath();
+      let x = x0 + ox;
+      g.moveTo(x, -10);
+      for (let y = 0; y <= S + 10; y += 20) {
+        x += (r() - 0.5) * 7;
+        g.lineTo(x, y);
+      }
+      g.stroke();
+    }
+  }
+  const t = finish(c, { repeat: true });
+  return t;
+}
+
+/**
+ * Tileable detail noise for surfaces. r = fine grain, g = medium blotches,
+ * b = streaks stretched along x, a = crack lines.
+ */
+export function detailTexture(size = 256) {
+  const data = new Uint8Array(size * size * 4);
+  const r = rng(57);
+  const lattice = (n: number) => {
+    const arr = new Float32Array(n * n);
+    for (let i = 0; i < arr.length; i++) arr[i] = r();
+    return (x: number, y: number) => {
+      const xi = Math.floor(x), yi = Math.floor(y);
+      const xf = x - xi, yf = y - yi;
+      const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+      const at = (a: number, b: number) => arr[(((b % n) + n) % n) * n + (((a % n) + n) % n)];
+      const a0 = at(xi, yi), a1 = at(xi + 1, yi), b0 = at(xi, yi + 1), b1 = at(xi + 1, yi + 1);
+      return a0 + (a1 - a0) * u + (b0 - a0) * v + (a0 - a1 - b0 + b1) * u * v;
+    };
+  };
+  const f1 = lattice(128), f2 = lattice(64), m1 = lattice(16), m2 = lattice(32), st = lattice(64), cr = lattice(12);
+  // crack cells
+  const cells: [number, number][] = [];
+  for (let i = 0; i < 40; i++) cells.push([r(), r()]);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const u = x / size, v = y / size;
+      const k = (y * size + x) * 4;
+      const fine = f1(u * 128, v * 128) * 0.6 + f2(u * 64, v * 64) * 0.4;
+      const med = m1(u * 16, v * 16) * 0.6 + m2(u * 32, v * 32) * 0.4;
+      const streak = st(u * 8, v * 64);
+      // distance to the two nearest cell points (wrapping) for crack lines
+      let d1 = 9, d2 = 9;
+      const wu = u + (cr(u * 12, v * 12) - 0.5) * 0.03, wv = v + (cr(u * 12 + 5, v * 12) - 0.5) * 0.03;
+      for (const [cx, cy] of cells) {
+        let dx = Math.abs(wu - cx), dy = Math.abs(wv - cy);
+        dx = Math.min(dx, 1 - dx);
+        dy = Math.min(dy, 1 - dy);
+        const d = dx * dx + dy * dy;
+        if (d < d1) {
+          d2 = d1;
+          d1 = d;
+        } else if (d < d2) d2 = d;
+      }
+      const crack = 1 - Math.min(1, (Math.sqrt(d2) - Math.sqrt(d1)) * 60);
+      data[k] = Math.round(fine * 255);
+      data[k + 1] = Math.round(med * 255);
+      data[k + 2] = Math.round(streak * 255);
+      data[k + 3] = Math.round(Math.max(0, crack) * 255);
+    }
+  }
+  const t = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter;
+  t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.needsUpdate = true;
+  return t;
+}

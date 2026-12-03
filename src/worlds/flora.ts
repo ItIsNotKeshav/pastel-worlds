@@ -34,7 +34,7 @@ function skirt(rand: Rand, r: number, h: number, spikes: number, droop: number) 
 }
 
 /** Snow-laden fir: returns foliage (with trunk) and snow caps as separate geometries. */
-export function pine(rand: Rand, height = 6, radius = 1.7, tiers = 4) {
+export function pine(rand: Rand, height = 6, radius = 1.7, tiers = 4, spikeBase = 7) {
   const foliage: THREE.BufferGeometry[] = [];
   const snow: THREE.BufferGeometry[] = [];
   const trunk = new THREE.CylinderGeometry(0.1, 0.17, height * 0.3, 6);
@@ -45,7 +45,7 @@ export function pine(rand: Rand, height = 6, radius = 1.7, tiers = 4) {
     const r = radius * (1 - f * 0.7);
     const h = height * (0.4 - f * 0.07);
     const y = height * 0.15 + f * height * 0.68;
-    const spikes = 7 + Math.floor(rand() * 3);
+    const spikes = spikeBase + Math.floor(rand() * 3);
     const c = skirt(rand, r, h, spikes, h * 0.16);
     c.rotateY(rand() * Math.PI);
     c.translate(0, y + h / 2, 0);

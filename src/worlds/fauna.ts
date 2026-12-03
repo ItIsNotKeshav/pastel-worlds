@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { merge } from '../engine/geo';
+import { merge, profileTube } from '../engine/geo';
 import type { Rand } from '../engine/noise';
 
 /*
@@ -9,40 +9,71 @@ import type { Rand } from '../engine/noise';
  */
 
 const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
-const UP = V(0, 1, 0);
 
-function limb(a: THREE.Vector3, b: THREE.Vector3, r: number, mat: THREE.Material) {
-  const len = a.distanceTo(b);
-  const m = new THREE.Mesh(new THREE.CapsuleGeometry(r, Math.max(0.001, len), 3, 7), mat);
-  m.position.copy(a).add(b).multiplyScalar(0.5);
-  m.quaternion.setFromUnitVectors(UP, b.clone().sub(a).normalize());
-  return m;
+/** Smooth tapered limb or body through points, radius interpolated per point, capped. */
+export function tube(pts: THREE.Vector3[], radii: number[], mat: THREE.Material, radial = 10) {
+  const curve = new THREE.CatmullRomCurve3(pts, false, 'centripetal');
+  const n = radii.length;
+  const rFn = (t: number) => {
+    const f = t * (n - 1);
+    const i = Math.min(n - 2, Math.floor(f));
+    const u = f - i;
+    const k = u * u * (3 - 2 * u);
+    return radii[i] + (radii[i + 1] - radii[i]) * k;
+  };
+  const body = profileTube(curve, Math.max(10, pts.length * 7), radial, rFn);
+  const c0 = new THREE.SphereGeometry(radii[0], radial, 8);
+  c0.translate(pts[0].x, pts[0].y, pts[0].z);
+  const c1 = new THREE.SphereGeometry(radii[n - 1], radial, 8);
+  c1.translate(pts[pts.length - 1].x, pts[pts.length - 1].y, pts[pts.length - 1].z);
+  return new THREE.Mesh(merge([body, c0, c1]), mat);
 }
 
-function ball(r: number, mat: THREE.Material, p: THREE.Vector3, s = V(1, 1, 1)) {
-  const m = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 9), mat);
+export function ball(r: number, mat: THREE.Material, p: THREE.Vector3, s = V(1, 1, 1), seg = 16) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(r, seg, Math.round(seg * 0.75)), mat);
   m.position.copy(p);
   m.scale.copy(s);
   return m;
 }
 
-function cone(r: number, h: number, mat: THREE.Material, p: THREE.Vector3, rx = 0, rz = 0) {
-  const m = new THREE.Mesh(new THREE.ConeGeometry(r, h, 7), mat);
+export function cone(r: number, h: number, mat: THREE.Material, p: THREE.Vector3, rx = 0, rz = 0, seg = 8) {
+  const m = new THREE.Mesh(new THREE.ConeGeometry(r, h, seg), mat);
   m.position.copy(p);
   m.rotation.set(rx, 0, rz);
   return m;
 }
 
-/** A leg that hangs from a hip pivot so it can swing. */
-function leg(hip: THREE.Vector3, len: number, r: number, mat: THREE.Material) {
-  const g = new THREE.Group();
-  g.position.copy(hip);
-  g.add(limb(V(0, 0, 0), V(0, -len, 0), r, mat));
-  return g;
+/** Glossy eye: dark ball with a small white catch-light. */
+function eye(parent: THREE.Object3D, p: THREE.Vector3, r: number, m: Mats, look = V(0, 0.35, 1)) {
+  parent.add(ball(r, m.eye ?? m.body, p, V(1, 1, 1), 10));
+  if (m.glint) parent.add(ball(r * 0.32, m.glint, p.clone().addScaledVector(look.clone().normalize(), r * 0.8), V(1, 1, 1), 6));
+}
+
+/** Leg with a hip and a knee so it can step properly. */
+function jointLeg(hip: THREE.Vector3, upper: number, lower: number, rU: [number, number], rL: [number, number], mU: THREE.Material, mL: THREE.Material, foot?: THREE.Material, kneeBack = 0.02) {
+  const h = new THREE.Group();
+  h.position.copy(hip);
+  h.add(tube([V(0, 0, 0), V(0, -upper * 0.5, kneeBack * 0.5), V(0, -upper, kneeBack)], [rU[0], (rU[0] + rU[1]) * 0.5, rU[1]], mU, 8));
+  const k = new THREE.Group();
+  k.position.set(0, -upper, kneeBack);
+  k.add(tube([V(0, 0, 0), V(0, -lower, 0)], [rL[0], rL[1]], mL, 8));
+  if (foot) k.add(ball(rL[1] * 1.3, foot, V(0, -lower - rL[1] * 0.2, rL[1] * 0.6), V(1, 0.6, 1.5), 8));
+  h.add(k);
+  bake(h);
+  bake(k);
+  return { hip: h, knee: k };
+}
+
+function gait(legs: { hip: THREE.Group; knee: THREE.Group; ph: number }[], t: number, rate: number, moving: number, swing = 0.55, bend = 0.8) {
+  for (const l of legs) {
+    const a = t * rate + l.ph;
+    l.hip.rotation.x = Math.sin(a) * swing * moving;
+    l.knee.rotation.x = Math.max(0, -Math.sin(a + 0.7)) * bend * moving;
+  }
 }
 
 /** Merge a group's direct static meshes per material to keep draw calls low. */
-function bake(g: THREE.Object3D) {
+export function bake(g: THREE.Object3D) {
   const byMat = new Map<THREE.Material, THREE.BufferGeometry[]>();
   for (const c of [...g.children]) {
     const m = c as THREE.Mesh;
@@ -61,7 +92,11 @@ function bake(g: THREE.Object3D) {
 export interface Mats {
   body: THREE.Material;
   accent?: THREE.Material;
+  dark?: THREE.Material;
   eye?: THREE.Material;
+  glint?: THREE.Material;
+  inner?: THREE.Material;
+  horn?: THREE.Material;
 }
 
 export interface Model {
@@ -73,30 +108,68 @@ export interface Model {
 
 export function crab(m: Mats): Model {
   const root = new THREE.Group();
+  root.name = 'crab';
   const body = new THREE.Group();
   root.add(body);
-  body.add(ball(0.15, m.body, V(0, 0.1, 0), V(1, 0.42, 0.72)));
-  for (const s of [-1, 1]) {
-    body.add(limb(V(s * 0.09, 0.1, 0.07), V(s * 0.15, 0.11, 0.15), 0.018, m.body));
-    body.add(ball(0.055, m.accent ?? m.body, V(s * 0.16, 0.11, 0.19), V(1.1, 0.8, 1.5)));
-    body.add(limb(V(s * 0.035, 0.13, 0.08), V(s * 0.045, 0.19, 0.1), 0.009, m.body));
-    body.add(ball(0.017, m.eye ?? m.body, V(s * 0.045, 0.2, 0.1)));
+  const shellGeo = new THREE.SphereGeometry(0.15, 22, 12);
+  const sp = shellGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < sp.count; i++) {
+    const x = sp.getX(i), y = sp.getY(i), z = sp.getZ(i);
+    const a = Math.atan2(z, x);
+    const rim = 1 + 0.06 * Math.sin(a * 9) * Math.max(0, 1 - Math.abs(y) / 0.06);
+    const front = z > 0 ? 1 - 0.18 * (z / 0.15) * (z / 0.15) : 1;
+    sp.setXYZ(i, x * rim * 1.08, y * (y > 0 ? 0.45 : 0.25), z * rim * 0.72 * front);
   }
-  const legs: THREE.Group[] = [];
+  shellGeo.computeVertexNormals();
+  const shell = new THREE.Mesh(shellGeo, m.body);
+  shell.position.y = 0.1;
+  body.add(shell);
   for (const s of [-1, 1]) {
-    for (let i = 0; i < 3; i++) {
-      const l = leg(V(s * 0.11, 0.09, -0.07 + i * 0.065), 0.15, 0.011, m.body);
-      l.rotation.z = s * 0.95;
-      body.add(l);
-      legs.push(l);
+    // arm and pincer claw
+    body.add(tube([V(s * 0.1, 0.1, 0.05), V(s * 0.15, 0.125, 0.09), V(s * 0.155, 0.125, 0.13)], [0.018, 0.02, 0.024], m.body, 7));
+    body.add(ball(0.042, m.accent ?? m.body, V(s * 0.155, 0.125, 0.165), V(0.8, 0.62, 1.25), 12));
+    const fx = cone(0.017, 0.085, m.accent ?? m.body, V(s * 0.148, 0.112, 0.235), Math.PI / 2 + 0.12, 0, 7);
+    fx.rotation.y = s * 0.12;
+    body.add(fx);
+    const mv = cone(0.014, 0.08, m.accent ?? m.body, V(s * 0.165, 0.142, 0.228), Math.PI / 2 - 0.35, 0, 7);
+    mv.rotation.y = -s * 0.1;
+    body.add(mv);
+    body.add(ball(0.009, m.dark ?? m.body, V(s * 0.146, 0.104, 0.275), V(1, 1, 1), 6));
+    body.add(ball(0.008, m.dark ?? m.body, V(s * 0.167, 0.158, 0.262), V(1, 1, 1), 6));
+    // eye stalks
+    body.add(tube([V(s * 0.03, 0.13, 0.09), V(s * 0.04, 0.19, 0.11)], [0.008, 0.007], m.body, 5));
+    eye(body, V(s * 0.04, 0.2, 0.11), 0.016, m, V(s * 0.3, 0.6, 1));
+  }
+  // legs are posed once and merged per side; each side rocks as a unit (cheap scuttle)
+  const sides = [-1, 1].map((s) => {
+    const side = new THREE.Group();
+    side.position.set(s * 0.1, 0.1, 0);
+    for (let i = 0; i < 4; i++) {
+      const L = jointLeg(V(s * 0.02, 0, -0.08 + i * 0.05), 0.09, 0.11, [0.014, 0.011], [0.01, 0.005], m.body, m.body, undefined, 0);
+      L.hip.rotation.set((i - 1.5) * 0.18, 0, s * 1.25);
+      L.knee.rotation.z = -s * 0.9;
+      L.hip.updateMatrixWorld(true);
+      const geos: THREE.BufferGeometry[] = [];
+      L.hip.traverse((o) => {
+        const mm = o as THREE.Mesh;
+        if (mm.isMesh) geos.push(mm.geometry.clone().applyMatrix4(mm.matrixWorld));
+      });
+      side.add(new THREE.Mesh(merge(geos), m.body));
     }
-  }
+    bake(side);
+    body.add(side);
+    return side;
+  });
   bake(body);
   return {
     root,
     animate(moving, t) {
-      legs.forEach((l, i) => (l.rotation.x = Math.sin(t * 24 + i * 2.1) * 0.5 * moving));
-      body.position.y = Math.abs(Math.sin(t * 24)) * 0.012 * moving;
+      const a = Math.sin(t * 22);
+      sides[0].rotation.x = a * 0.25 * moving;
+      sides[1].rotation.x = -a * 0.25 * moving;
+      sides[0].rotation.z = Math.max(0, a) * 0.15 * moving;
+      sides[1].rotation.z = -Math.max(0, -a) * 0.15 * moving;
+      body.position.y = Math.abs(a) * 0.01 * moving;
     },
   };
 }
@@ -105,28 +178,36 @@ export function crab(m: Mats): Model {
 
 export function fox(m: Mats): Model {
   const root = new THREE.Group();
-  root.add(limb(V(0, 0.34, -0.2), V(0, 0.36, 0.2), 0.115, m.body));
-  root.add(ball(0.095, m.accent ?? m.body, V(0, 0.31, 0.25)));
+  root.name = 'fox';
+  root.add(tube([V(0, 0.34, -0.24), V(0, 0.37, -0.05), V(0, 0.37, 0.14), V(0, 0.43, 0.27)], [0.09, 0.11, 0.105, 0.072], m.body, 12));
+  root.add(ball(0.08, m.accent ?? m.body, V(0, 0.34, 0.22), V(0.85, 1.15, 0.9)));
   const head = new THREE.Group();
-  head.position.set(0, 0.44, 0.3);
-  head.add(ball(0.095, m.body, V(0, 0, 0), V(1, 0.9, 1.1)));
-  head.add(cone(0.045, 0.17, m.body, V(0, -0.025, 0.13), Math.PI / 2));
-  head.add(cone(0.035, 0.11, m.body, V(-0.05, 0.1, -0.01), 0, 0.25));
-  head.add(cone(0.035, 0.11, m.body, V(0.05, 0.1, -0.01), 0, -0.25));
-  if (m.eye) {
-    head.add(ball(0.013, m.eye, V(-0.04, 0.02, 0.085)));
-    head.add(ball(0.013, m.eye, V(0.04, 0.02, 0.085)));
+  head.position.set(0, 0.48, 0.32);
+  head.add(ball(0.082, m.body, V(0, 0, 0), V(1, 0.88, 1.05)));
+  for (const s of [-1, 1]) head.add(ball(0.055, m.accent ?? m.body, V(s * 0.045, -0.035, 0.035), V(0.9, 0.7, 1)));
+  head.add(tube([V(0, -0.012, 0.05), V(0, -0.03, 0.17)], [0.044, 0.016], m.body, 10));
+  head.add(ball(0.03, m.accent ?? m.body, V(0, -0.05, 0.1), V(0.9, 0.55, 1.6)));
+  head.add(ball(0.014, m.dark ?? m.body, V(0, -0.028, 0.185)));
+  for (const s of [-1, 1]) {
+    head.add(cone(0.038, 0.12, m.body, V(s * 0.05, 0.1, -0.005), -0.12, -s * 0.25, 4));
+    head.add(cone(0.017, 0.05, m.dark ?? m.body, V(s * 0.062, 0.148, -0.01), -0.12, -s * 0.25, 4));
+    if (m.inner) head.add(cone(0.022, 0.07, m.inner, V(s * 0.049, 0.095, 0.006), -0.12, -s * 0.25, 4));
+    eye(head, V(s * 0.036, 0.016, 0.074), 0.012, m, V(s * 0.2, 0.5, 1));
   }
   root.add(head);
-  const legs = [V(-0.07, 0.3, 0.17), V(0.07, 0.3, 0.17), V(-0.07, 0.3, -0.18), V(0.07, 0.3, -0.18)].map((h) => {
-    const l = leg(h, 0.29, 0.024, m.body);
-    root.add(l);
-    return l;
+  const legs = [
+    { p: V(-0.055, 0.33, 0.17), ph: 0 }, { p: V(0.055, 0.33, 0.17), ph: Math.PI },
+    { p: V(-0.06, 0.34, -0.2), ph: Math.PI }, { p: V(0.06, 0.34, -0.2), ph: 0 },
+  ].map(({ p, ph }) => {
+    const back = p.z < 0;
+    const L = jointLeg(p, 0.16, 0.16, back ? [0.05, 0.026] : [0.036, 0.024], [0.021, 0.017], m.body, m.dark ?? m.body, m.dark ?? m.body, back ? -0.03 : 0.02);
+    root.add(L.hip);
+    return { ...L, ph };
   });
   const tail = new THREE.Group();
-  tail.position.set(0, 0.37, -0.3);
-  tail.add(limb(V(0, 0, 0), V(0, -0.06, -0.3), 0.06, m.body));
-  tail.add(ball(0.055, m.accent ?? m.body, V(0, -0.07, -0.35)));
+  tail.position.set(0, 0.37, -0.29);
+  tail.add(tube([V(0, 0, 0), V(0, -0.04, -0.15), V(0, -0.08, -0.31), V(0, -0.1, -0.43)], [0.032, 0.075, 0.07, 0.035], m.body, 12));
+  tail.add(ball(0.04, m.accent ?? m.body, V(0, -0.105, -0.46)));
   root.add(tail);
   bake(root);
   bake(head);
@@ -134,11 +215,11 @@ export function fox(m: Mats): Model {
   return {
     root,
     animate(moving, t, _dt, idle) {
-      legs.forEach((l, i) => (l.rotation.x = Math.sin(t * 11 + (i % 2 === 0 ? 0 : Math.PI) + (i > 1 ? Math.PI : 0)) * 0.6 * moving));
-      tail.rotation.y = Math.sin(t * 2.2) * 0.35;
-      tail.rotation.x = -0.2 + moving * 0.25;
+      gait(legs, t, 11, moving);
+      tail.rotation.y = Math.sin(t * 2.2) * 0.3;
+      tail.rotation.x = -0.15 + moving * 0.2;
       head.rotation.y = (1 - moving) * Math.sin(idle * 0.8) * 0.6;
-      head.position.y = 0.44 + Math.sin(t * 22) * 0.01 * moving;
+      head.position.y = 0.48 + Math.sin(t * 22) * 0.008 * moving;
     },
   };
 }
@@ -147,29 +228,48 @@ export function fox(m: Mats): Model {
 
 export function hare(m: Mats, size = 1): Model {
   const root = new THREE.Group();
+  root.name = 'hare';
   const g = new THREE.Group();
   g.scale.setScalar(size);
   root.add(g);
-  g.add(ball(0.12, m.body, V(0, 0.13, 0), V(0.85, 0.8, 1.15)));
-  g.add(ball(0.075, m.body, V(0, 0.23, 0.11)));
+  g.add(ball(0.12, m.body, V(0, 0.13, -0.03), V(0.9, 0.85, 1.12)));
+  g.add(ball(0.085, m.body, V(0, 0.15, 0.08), V(0.9, 1, 1)));
+  for (const s of [-1, 1]) {
+    g.add(ball(0.06, m.body, V(s * 0.07, 0.08, -0.05), V(0.55, 0.9, 1.3)));
+    g.add(ball(0.03, m.accent ?? m.body, V(s * 0.06, 0.02, 0.02), V(0.7, 0.45, 1.9)));
+    g.add(tube([V(s * 0.035, 0.1, 0.11), V(s * 0.035, 0.03, 0.13)], [0.016, 0.013], m.body, 6));
+  }
+  const head = new THREE.Group();
+  head.position.set(0, 0.235, 0.13);
+  head.add(ball(0.068, m.body, V(0, 0, 0), V(0.95, 0.9, 1.15)));
+  for (const s of [-1, 1]) head.add(ball(0.035, m.accent ?? m.body, V(s * 0.025, -0.03, 0.045), V(1, 0.8, 1)));
+  head.add(ball(0.011, m.inner ?? m.dark ?? m.body, V(0, -0.012, 0.078)));
+  for (const s of [-1, 1]) eye(head, V(s * 0.04, 0.014, 0.04), 0.012, m, V(s * 0.6, 0.4, 0.8));
   const ears = [-1, 1].map((s) => {
     const e = new THREE.Group();
-    e.position.set(s * 0.025, 0.28, 0.1);
-    e.add(limb(V(0, 0, 0), V(s * 0.015, 0.13, -0.04), 0.017, m.body));
-    g.add(e);
+    e.position.set(s * 0.024, 0.05, -0.01);
+    const outer = tube([V(0, 0, 0), V(s * 0.012, 0.08, -0.025), V(s * 0.02, 0.15, -0.045)], [0.018, 0.026, 0.01], m.body, 8);
+    outer.scale.set(0.6, 1, 1);
+    e.add(outer);
+    if (m.inner) {
+      const inner = tube([V(0, 0.01, 0.006), V(s * 0.012, 0.08, -0.016), V(s * 0.02, 0.135, -0.034)], [0.01, 0.017, 0.006], m.inner, 6);
+      inner.scale.set(0.5, 1, 1);
+      e.add(inner);
+    }
+    head.add(e);
     return e;
   });
-  g.add(ball(0.035, m.accent ?? m.body, V(0, 0.15, -0.13)));
-  if (m.eye) {
-    g.add(ball(0.011, m.eye, V(-0.04, 0.245, 0.16)));
-    g.add(ball(0.011, m.eye, V(0.04, 0.245, 0.16)));
-  }
+  g.add(head);
+  g.add(ball(0.034, m.accent ?? m.body, V(0, 0.16, -0.155)));
   bake(g);
+  bake(head);
+  ears.forEach(bake);
   return {
     root,
-    animate(moving, t, _dt, idle) {
-      ears.forEach((e, i) => (e.rotation.x = -0.25 * moving + Math.sin(idle * 3 + i) * 0.08));
-      g.rotation.x = -0.25 * moving;
+    animate(moving, _t, _dt, idle) {
+      ears.forEach((e, i) => (e.rotation.x = -0.3 * moving + Math.sin(idle * 3 + i) * 0.07));
+      g.rotation.x = -0.22 * moving;
+      head.rotation.x = Math.sin(idle * 2.3) * 0.05;
     },
   };
 }
@@ -178,35 +278,47 @@ export function hare(m: Mats, size = 1): Model {
 
 export function deer(m: Mats, antlers = false): Model {
   const root = new THREE.Group();
-  root.add(limb(V(0, 0.98, -0.38), V(0, 1.02, 0.36), 0.2, m.body));
-  const legs = [V(-0.11, 0.92, 0.34), V(0.11, 0.92, 0.34), V(-0.11, 0.9, -0.36), V(0.11, 0.9, -0.36)].map((h) => {
-    const l = leg(h, 0.88, 0.033, m.body);
-    root.add(l);
-    return l;
-  });
+  root.name = 'deer';
+  root.add(tube([V(0, 0.98, -0.44), V(0, 1.0, -0.16), V(0, 1.0, 0.14), V(0, 1.05, 0.4)], [0.17, 0.2, 0.205, 0.16], m.body, 14));
   const neck = new THREE.Group();
-  neck.position.set(0, 1.08, 0.42);
-  neck.add(limb(V(0, 0, 0), V(0, 0.5, 0.22), 0.075, m.body));
+  neck.position.set(0, 1.1, 0.4);
+  neck.add(tube([V(0, -0.04, -0.04), V(0, 0.24, 0.08), V(0, 0.5, 0.16)], [0.11, 0.075, 0.062], m.body, 10));
   const head = new THREE.Group();
-  head.position.set(0, 0.55, 0.28);
-  head.add(ball(0.095, m.body, V(0, 0, 0), V(0.85, 0.85, 1.25)));
-  head.add(cone(0.05, 0.16, m.body, V(0, -0.03, 0.15), Math.PI / 2));
-  head.add(cone(0.035, 0.13, m.body, V(-0.08, 0.09, -0.03), 0, 0.9));
-  head.add(cone(0.035, 0.13, m.body, V(0.08, 0.09, -0.03), 0, -0.9));
-  if (antlers) {
-    for (const s of [-1, 1]) {
-      head.add(limb(V(s * 0.04, 0.07, -0.02), V(s * 0.16, 0.36, -0.08), 0.013, m.body));
-      head.add(limb(V(s * 0.1, 0.2, -0.05), V(s * 0.05, 0.34, 0.04), 0.01, m.body));
-      head.add(limb(V(s * 0.14, 0.3, -0.07), V(s * 0.25, 0.42, -0.02), 0.009, m.body));
+  head.position.set(0, 0.53, 0.2);
+  head.add(ball(0.088, m.body, V(0, 0, 0), V(0.85, 0.85, 1.15)));
+  head.add(tube([V(0, -0.01, 0.05), V(0, -0.05, 0.2)], [0.06, 0.035], m.body, 10));
+  head.add(ball(0.026, m.dark ?? m.body, V(0, -0.045, 0.225), V(1.1, 0.8, 0.8)));
+  head.add(ball(0.04, m.accent ?? m.body, V(0, -0.07, 0.12), V(0.9, 0.5, 1.4)));
+  for (const s of [-1, 1]) {
+    const ear = ball(0.055, m.body, V(s * 0.095, 0.08, -0.04), V(0.35, 1, 0.55));
+    ear.rotation.z = -s * 0.9;
+    head.add(ear);
+    if (m.inner) {
+      const ie = ball(0.04, m.inner, V(s * 0.097, 0.08, -0.025), V(0.2, 0.85, 0.45));
+      ie.rotation.z = -s * 0.9;
+      head.add(ie);
     }
-  }
-  if (m.eye) {
-    head.add(ball(0.013, m.eye, V(-0.06, 0.02, 0.07)));
-    head.add(ball(0.013, m.eye, V(0.06, 0.02, 0.07)));
+    eye(head, V(s * 0.06, 0.02, 0.055), 0.017, m, V(s * 0.6, 0.4, 0.7));
+    if (antlers) {
+      const a = m.horn ?? m.dark ?? m.body;
+      head.add(tube([V(s * 0.035, 0.07, -0.02), V(s * 0.1, 0.22, -0.06), V(s * 0.16, 0.36, -0.04), V(s * 0.2, 0.48, 0.02)], [0.016, 0.013, 0.01, 0.006], a, 6));
+      head.add(tube([V(s * 0.09, 0.2, -0.055), V(s * 0.07, 0.3, 0.03), V(s * 0.06, 0.37, 0.06)], [0.01, 0.008, 0.005], a, 5));
+      head.add(tube([V(s * 0.15, 0.33, -0.045), V(s * 0.24, 0.39, -0.08), V(s * 0.3, 0.44, -0.07)], [0.009, 0.007, 0.004], a, 5));
+      head.add(tube([V(s * 0.06, 0.12, -0.03), V(s * 0.05, 0.17, 0.05)], [0.009, 0.005], a, 5));
+    }
   }
   neck.add(head);
   root.add(neck);
-  root.add(ball(0.05, m.accent ?? m.body, V(0, 1.04, -0.56)));
+  const legs = [
+    { p: V(-0.1, 0.92, 0.33), ph: 0 }, { p: V(0.1, 0.92, 0.33), ph: Math.PI },
+    { p: V(-0.11, 0.94, -0.36), ph: Math.PI }, { p: V(0.11, 0.94, -0.36), ph: 0 },
+  ].map(({ p, ph }) => {
+    const back = p.z < 0;
+    const L = jointLeg(p, 0.45, 0.47, back ? [0.085, 0.04] : [0.06, 0.035], [0.028, 0.022], m.body, m.body, m.dark ?? m.body, back ? -0.07 : 0.03);
+    root.add(L.hip);
+    return { ...L, ph };
+  });
+  root.add(ball(0.055, m.accent ?? m.body, V(0, 1.04, -0.58), V(0.8, 1.1, 0.6)));
   bake(root);
   bake(neck);
   bake(head);
@@ -214,33 +326,53 @@ export function deer(m: Mats, antlers = false): Model {
   return {
     root,
     animate(moving, t, dt, idle) {
-      legs.forEach((l, i) => (l.rotation.x = Math.sin(t * 7 + (i === 0 || i === 3 ? 0 : Math.PI)) * 0.45 * moving));
+      gait(legs, t, 7, moving, 0.45, 0.9);
       const want = moving < 0.1 && Math.sin(idle * 0.5) > -0.3 ? 1 : 0;
       graze += (want - graze) * (1 - Math.exp(-dt * 1.5));
-      neck.rotation.x = graze * 1.9;
-      head.rotation.x = -graze * 0.6;
+      neck.rotation.x = graze * 1.85;
+      head.rotation.x = -graze * 0.55 + Math.sin(idle * 1.7) * 0.04;
     },
   };
 }
 
 /* ------------------------------------------------------------- dolphins */
 
+function finShape(pts: [number, number][], depth: number, mat: THREE.Material) {
+  const sh = new THREE.Shape();
+  sh.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i += 2) sh.quadraticCurveTo(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1]);
+  const g = new THREE.ExtrudeGeometry(sh, { depth, bevelEnabled: true, bevelThickness: depth * 0.4, bevelSize: depth * 0.4, bevelSegments: 2, curveSegments: 8 });
+  g.translate(0, 0, -depth / 2);
+  g.deleteAttribute('uv');
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
+  return new THREE.Mesh(g, mat);
+}
+
 function dolphinModel(m: Mats) {
   const root = new THREE.Group();
-  root.add(ball(1, m.body, V(0, 0, 0), V(0.3, 0.3, 1.1)));
-  root.add(cone(0.12, 0.45, m.body, V(0, -0.02, 1.2), Math.PI / 2));
-  const fin = cone(0.16, 0.42, m.body, V(0, 0.36, -0.1), -0.5);
-  fin.scale.set(0.3, 1, 1);
-  root.add(fin);
-  const fluke = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.04, 0.22), m.body);
-  fluke.position.set(0, 0, -1.15);
-  root.add(fluke);
+  root.name = 'dolphin';
+  // body as a lathe along z: [radius, position along body]
+  const prof: [number, number][] = [[0.0, -1.25], [0.07, -1.15], [0.12, -0.9], [0.2, -0.45], [0.27, 0.0], [0.3, 0.4], [0.27, 0.75], [0.2, 1.0], [0.11, 1.12], [0.0, 1.2]];
+  const lathe = new THREE.LatheGeometry(prof.map(([r, y]) => new THREE.Vector2(r, y)), 18);
+  lathe.rotateX(Math.PI / 2);
+  lathe.scale(0.92, 1, 1);
+  root.add(new THREE.Mesh(lathe, m.body));
+  root.add(tube([V(0, -0.06, 1.12), V(0, -0.08, 1.38)], [0.07, 0.035], m.body, 10));
+  const dorsal = finShape([[0, 0], [0.12, 0.3], [-0.12, 0.42], [-0.18, 0.2], [-0.42, 0]], 0.04, m.body);
+  dorsal.rotation.y = Math.PI / 2;
+  dorsal.position.set(0, 0.26, 0.05);
+  root.add(dorsal);
   for (const s of [-1, 1]) {
-    const p = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.03, 0.14), m.body);
-    p.position.set(s * 0.3, -0.12, 0.35);
-    p.rotation.z = s * -0.5;
-    root.add(p);
+    const flip = finShape([[0, 0], [0.12, -0.04], [0.32, -0.12], [0.1, -0.08], [0, -0.14]], 0.025, m.body);
+    flip.rotation.set(Math.PI / 2, 0, s > 0 ? 0.35 : Math.PI - 0.35);
+    flip.position.set(s * 0.2, -0.14, 0.45);
+    root.add(flip);
   }
+  const fluke = finShape([[0, 0.05], [0.25, 0.12], [0.42, -0.06], [0.2, 0.0], [0, -0.06], [-0.2, 0.0], [-0.42, -0.06], [-0.25, 0.12], [0, 0.05]], 0.025, m.body);
+  fluke.rotation.x = -Math.PI / 2;
+  fluke.position.set(0, 0, -1.22);
+  root.add(fluke);
+  for (const s of [-1, 1]) eye(root, V(s * 0.17, 0.02, 0.92), 0.022, m, V(s, 0.4, 0.3));
   bake(root);
   return root;
 }

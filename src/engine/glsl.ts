@@ -71,3 +71,29 @@ vec3 moonSurface(vec2 uv, vec3 tint){
   return tint * alb * limb;
 }
 `;
+
+/** Soft shadow lookup from the custom shadow map (5 taps). Needs shared uniforms. */
+export const SHADOW = /* glsl */ `
+uniform sampler2D uShadowMap; uniform mat4 uShadowMatrix; uniform float uShadowOn; uniform vec2 uShadowTexel;
+uniform vec3 uShadowTint; uniform vec3 uShadowDir;
+float shadowAt(vec3 wp, vec3 n){
+  if (uShadowOn < 0.5) return 1.0;
+  vec4 sc = uShadowMatrix * vec4(wp + uShadowDir * 0.1 + n * 0.04, 1.0);
+  vec3 p = sc.xyz * 0.5 + 0.5;
+  if (p.x <= 0.002 || p.x >= 0.998 || p.y <= 0.002 || p.y >= 0.998 || p.z >= 1.0) return 1.0;
+  float b = 0.0005;
+  // 3x3 taps on a slightly rotated grid, jittered per pixel, for soft edges
+  float ang = hash12(gl_FragCoord.xy) * 6.2831;
+  mat2 rot = mat2(cos(ang), -sin(ang), sin(ang), cos(ang));
+  float s = 0.0;
+  for (int i = -1; i <= 1; i++) {
+    for (int j = -1; j <= 1; j++) {
+      vec2 o = rot * vec2(float(i), float(j)) * uShadowTexel * 1.6;
+      s += step(p.z - b, texture2D(uShadowMap, p.xy + o).r);
+    }
+  }
+  s /= 9.0;
+  vec2 e = smoothstep(0.0, 0.12, p.xy) * smoothstep(1.0, 0.88, p.xy);
+  return mix(1.0, s, e.x * e.y);
+}
+`;

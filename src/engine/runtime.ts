@@ -3,6 +3,7 @@ import { Input } from './input';
 import { Player } from './player';
 import { PaperPass, AnimePass, type Post } from './post';
 import type { Style } from './style';
+import { Shadows } from './shadow';
 import { Ambience } from './audio';
 import { Memories } from './memories';
 import type { Interactable, Quality, World, WorldFactory } from './types';
@@ -30,6 +31,7 @@ export class Runtime {
   memories!: Memories;
   post!: Post;
   style: Style = 'pastel';
+  shadows: Shadows | null = null;
   quality: Quality;
   isTouch: boolean;
   private dpr = 1;
@@ -105,6 +107,13 @@ export class Runtime {
     this.player.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.memories = new Memories(this.world.memories, this.world.memoryColor);
     this.scene.add(this.memories.group);
+    this.shadows?.dispose();
+    this.shadows = null;
+    const noShadow = new URLSearchParams(location.search).has('noshadow');
+    if (style === 'anime' && this.world.shadowDir && this.quality === 'high' && !noShadow) {
+      this.shadows = new Shadows(this.world.kit, this.isTouch ? 1024 : 2048, this.isTouch ? 34 : 44);
+      this.shadows.collect(this.scene);
+    }
     this.ui.onCount(0, this.memories.total);
     this.resize();
     // warm up shaders so the first real frame does not hitch
@@ -131,6 +140,7 @@ export class Runtime {
           if ((v as THREE.IUniform).value?.isTexture) (v as THREE.IUniform).value.dispose();
         }
         (mat as THREE.MeshBasicMaterial).map?.dispose();
+        (mat.userData.depthMat as THREE.Material | undefined)?.dispose();
         mat.dispose();
       }
     });
@@ -261,6 +271,12 @@ export class Runtime {
     }
 
     if (this.post.setLight && this.world.lightDir) this.updateLight();
+    if (this.shadows && this.world.shadowDir) {
+      this.camera.getWorldDirection(this.fwd);
+      this.lp.copy(this.camera.position).addScaledVector(this.fwd.setY(0).normalize(), this.isTouch ? 10 : 14);
+      this.lp.y = feet.y;
+      this.shadows.render(this.renderer, this.scene, this.lp, this.world.shadowDir);
+    }
     this.post.render(this.scene, this.camera);
     this.adapt(dt);
   }

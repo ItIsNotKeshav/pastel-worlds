@@ -64,6 +64,8 @@ export interface World {
   };
   /** direction of the sun or moon, for light shafts and lens flare */
   lightDir?: THREE.Vector3;
+  /** direction toward the light used for cast shadows (anime look only) */
+  shadowDir?: THREE.Vector3;
   /** Objects that should stay centred on the camera (sky, stars) */
   followCamera: THREE.Object3D[];
   update(t: number, dt: number, f: FrameInfo): void;

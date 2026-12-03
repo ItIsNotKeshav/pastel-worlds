@@ -12,6 +12,18 @@ export function taperedTube(
   lumpy = 0,
   rand?: Rand,
 ) {
+  return profileTube(curve, segs, radial, (t) => r0 + (r1 - r0) * Math.pow(t, 0.8), lumpy, rand);
+}
+
+/** Tube whose radius follows rFn(t), t = 0..1 along the curve. */
+export function profileTube(
+  curve: THREE.Curve<THREE.Vector3>,
+  segs: number,
+  radial: number,
+  rFn: (t: number) => number,
+  lumpy = 0,
+  rand?: Rand,
+) {
   const g = new THREE.TubeGeometry(curve, segs, 1, radial, false);
   const pos = g.attributes.position as THREE.BufferAttribute;
   const P = new THREE.Vector3();
@@ -20,7 +32,7 @@ export function taperedTube(
   for (let i = 0; i <= segs; i++) {
     const t = i / segs;
     curve.getPointAt(t, P);
-    const r = r0 + (r1 - r0) * Math.pow(t, 0.8);
+    const r = rFn(t);
     for (let j = 0; j < ring; j++) {
       const k = i * ring + j;
       v.fromBufferAttribute(pos, k).sub(P);
@@ -66,6 +78,8 @@ export interface TreeOpts {
   spread: [number, number];
   radial?: number;
   droop?: number;
+  /** number of surface roots flaring out at the base */
+  roots?: number;
 }
 
 /** Recursive gnarled tree. Returns geometry with origin at the trunk base. */
@@ -104,6 +118,18 @@ export function gnarledTree(rand: Rand, o: TreeOpts, start = new THREE.Vector3()
     }
   };
   grow(start, dir.clone().normalize(), o.length, o.radius, o.depth);
+  for (let k = 0; k < (o.roots ?? 0); k++) {
+    const a = (k / (o.roots ?? 1)) * Math.PI * 2 + rand() * 0.8;
+    const out = new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
+    const L = o.length * (0.28 + rand() * 0.18);
+    const pts = [
+      start.clone().add(new THREE.Vector3(0, o.radius * 1.6, 0)),
+      start.clone().addScaledVector(out, L * 0.35).add(new THREE.Vector3(0, o.radius * 0.5, 0)),
+      start.clone().addScaledVector(out, L * 0.75).add(new THREE.Vector3(0, -o.radius * 0.1, 0)),
+      start.clone().addScaledVector(out, L).add(new THREE.Vector3(0, -o.radius * 1.2, 0)),
+    ];
+    geos.push(taperedTube(new THREE.CatmullRomCurve3(pts), 10, 5, o.radius * 0.75, o.radius * 0.12, 0.2, rand));
+  }
   return merge(geos);
 }
 
@@ -131,7 +157,7 @@ export function palm(rand: Rand, o: PalmOpts) {
         new THREE.Vector3(o.lean * 0.6 + o.bow * 0.8, o.height * 0.72, 0),
         new THREE.Vector3(o.lean, o.height, 0),
       );
-  const trunk = taperedTube(curve, 18, 7, o.rBase, o.rTop, 0.12, rand);
+  const trunk = profileTube(curve, 22, 8, (t) => o.rTop + (o.rBase - o.rTop) * Math.pow(1 - t, 1.1) + o.rBase * 0.55 * Math.exp(-t * 16), 0.1, rand);
   const top = curve.getPointAt(1);
   const tan = curve.getTangentAt(1);
   const fronds: THREE.BufferGeometry[] = [];
@@ -158,6 +184,27 @@ export function palm(rand: Rand, o: PalmOpts) {
     g.rotateY(yaw);
     g.translate(top.x, top.y, top.z);
     g.computeVertexNormals();
+    const shadeV = 0.85 + rand() * 0.3;
+    tint(g, shadeV * 0.96, shadeV, shadeV * 0.9);
+    fronds.push(g);
+  }
+  // old fronds hanging down against the trunk, browned
+  const dead = o.height > 3 ? 2 + Math.floor(rand() * 2) : 0;
+  for (let i = 0; i < dead; i++) {
+    const L = o.frondLen * (0.7 + rand() * 0.2);
+    const g = new THREE.PlaneGeometry(L, L * 0.32, 8, 1);
+    g.translate(L / 2, 0, 0);
+    g.rotateX(-Math.PI / 2);
+    const pos = g.attributes.position as THREE.BufferAttribute;
+    for (let k = 0; k < pos.count; k++) {
+      const u = pos.getX(k) / L;
+      pos.setY(k, -u * u * L * 0.25 - Math.abs(pos.getZ(k)) * 0.5);
+    }
+    g.rotateZ(-1.15 - rand() * 0.25);
+    g.rotateY((i / Math.max(1, dead)) * Math.PI * 2 + rand());
+    g.translate(top.x, top.y - 0.15, top.z);
+    g.computeVertexNormals();
+    tint(g, 1.9, 1.05, 0.55);
     fronds.push(g);
   }
   // a few short spiky fronds pointing up give the crown its tufted silhouette
@@ -169,6 +216,7 @@ export function palm(rand: Rand, o: PalmOpts) {
     g.rotateZ(0.9 + rand() * 0.5);
     g.rotateY(rand() * Math.PI * 2);
     g.translate(top.x, top.y, top.z);
+    tint(g, 1.05, 1.12, 0.95);
     fronds.push(g);
   }
   // a cluster of coconuts tucked under the crown
@@ -181,7 +229,18 @@ export function palm(rand: Rand, o: PalmOpts) {
     g.translate(top.x - tan.x * 0.25 + Math.cos(a) * 0.2, top.y - 0.28 - rand() * 0.12, top.z + Math.sin(a) * 0.2);
     nuts.push(g);
   }
-  return { trunk, fronds: merge(fronds), top, curve, nuts: nuts.length ? merge(nuts) : null };
+  return { trunk, fronds: merge(fronds, ['color']), top, curve, nuts: nuts.length ? merge(nuts) : null };
+}
+
+function tint(g: THREE.BufferGeometry, r: number, gg: number, b: number) {
+  const n = g.attributes.position.count;
+  const c = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    c[i * 3] = r;
+    c[i * 3 + 1] = gg;
+    c[i * 3 + 2] = b;
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(c, 3));
 }
 
 /* ------------------------------------------------------------- terrain */

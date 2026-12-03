@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { NOISE, SHARED_DECL, FOG_APPLY } from './glsl';
+import { NOISE, SHARED_DECL, FOG_APPLY, SHADOW } from './glsl';
 import type { Rand } from './noise';
 
 /**
@@ -24,13 +24,23 @@ export function makeKit(sky: string, extra: Record<string, THREE.IUniform>, fog:
       uCamFwd: { value: new THREE.Vector3(0, 0, -1) },
       uCamRight: { value: new THREE.Vector3(1, 0, 0) },
       uPixelRatio: { value: 1 },
+      uShadowMap: { value: null },
+      uShadowMatrix: { value: new THREE.Matrix4() },
+      uShadowOn: { value: 0 },
+      uShadowTexel: { value: new THREE.Vector2(1 / 1024, 1 / 1024) },
+      uShadowTint: { value: new THREE.Color(0.5, 0.5, 0.62) },
+      uShadowDir: { value: new THREE.Vector3(0, 1, 0) },
+      uGDetail: { value: null },
+      uLawnR: { value: 0 },
+      uLawnTex: { value: null },
+      uLawnRect: { value: new THREE.Vector4(0, 0, 1, 1) },
       ...extra,
     },
   };
 }
 
-const header = (kit: Kit) =>
-  kit.pre + NOISE + SHARED_DECL + 'uniform vec3 uCamFwd; uniform vec3 uCamRight; uniform float uPixelRatio;\n' + kit.sky + FOG_APPLY;
+export const header = (kit: Kit) =>
+  kit.pre + NOISE + SHARED_DECL + 'uniform vec3 uCamFwd; uniform vec3 uCamRight; uniform float uPixelRatio; uniform sampler2D uGDetail; uniform float uLawnR; uniform sampler2D uLawnTex; uniform vec4 uLawnRect;\n' + 'float lawnFar(vec3 wp){ if (uLawnR <= 0.0) return 1.0; float d = texture2D(uLawnTex, (wp.xz - uLawnRect.xy) / uLawnRect.zw).g; return smoothstep(uLawnR * 0.55, uLawnR * 0.95, length(wp.xz - cameraPosition.xz)) * smoothstep(0.1, 0.6, d); }\n' + kit.sky + FOG_APPLY + SHADOW;
 
 /* ------------------------------------------------------------------ sky */
 
@@ -90,45 +100,19 @@ export interface SilhouetteOpts {
   bark?: boolean;
   /** colour at the top of a card (uv.y = 1), for grass blades */
   tip?: THREE.ColorRepresentation;
+  /** set false to keep this out of the shadow pass */
+  shadow?: boolean;
+  /** multiply by the geometry's per-vertex colour */
+  vertexColors?: boolean;
+  /** surface texture along the uv (bark): texture, repeat, strength */
+  detail?: { tex: THREE.Texture; repeat: [number, number]; amount: number };
+  /** world-space texture for rocks: scale (uses the kit's detail texture) */
+  triplanar?: number;
+  /** lighter colour on surfaces facing down (animal bellies) */
+  under?: THREE.ColorRepresentation;
 }
 
-export function silhouette(kit: Kit, o: SilhouetteOpts) {
-  const uniforms = {
-    ...kit.uniforms,
-    uColor: { value: new THREE.Color(o.color) },
-    uMap: { value: o.map ?? null },
-    uAlphaTest: { value: o.alphaTest ?? 0.5 },
-    uSway: { value: o.sway ?? 0 },
-    uSwayFreq: { value: o.swayFreq ?? 1.1 },
-    uSwayH: { value: o.swayHeight ?? 10 },
-    uFogMax: { value: o.fogMax ?? 1 },
-    uGrain: { value: o.grain ?? 0.04 },
-    uLightDir: { value: (o.light ?? new THREE.Vector3(0, 1, 0)).clone().normalize() },
-    uRimCol: { value: new THREE.Color(o.rim ?? 0) },
-    uRimPow: { value: o.rimPower ?? 2.5 },
-    uTransCol: { value: new THREE.Color(o.trans ?? 0) },
-    uShade: { value: new THREE.Color(o.shade ?? 0) },
-    uHi: { value: new THREE.Color(o.hi ?? 0) },
-    uMapShade: { value: new THREE.Vector2(...(o.mapShade ?? [1, 1])) },
-    uRings: { value: o.rings ?? 0 },
-    uTip: { value: new THREE.Color(o.tip ?? 0) },
-  };
-  const defines: Record<string, string> = {};
-  if (o.map) defines.USE_ALPHA_TEX = '';
-  if (o.merged) defines.MERGED_ORIGIN = '';
-  if (o.rim !== undefined) defines.USE_RIM = '';
-  if (o.trans !== undefined) defines.USE_TRANS = '';
-  if (o.shade !== undefined) defines.USE_TOON = '';
-  if (o.hi !== undefined) defines.USE_HI = '';
-  if (o.mapShade) defines.USE_MAP_SHADE = '';
-  if (o.rings) defines.USE_RINGS = '';
-  if (o.bark) defines.USE_BARK = '';
-  if (o.tip !== undefined) defines.USE_TIP = '';
-  return new THREE.ShaderMaterial({
-    uniforms,
-    defines,
-    side: o.side ?? THREE.FrontSide,
-    vertexShader: /* glsl */ `
+const SIL_VERT = /* glsl */ `
       uniform float uTime; uniform float uSway; uniform float uSwayFreq; uniform float uSwayH;
       varying vec3 vWP; varying vec2 vUv; varying vec3 vN; varying vec3 vICol;
       #ifdef MERGED_ORIGIN
@@ -154,6 +138,9 @@ export function silhouette(kit: Kit, o: SilhouetteOpts) {
         #ifdef USE_INSTANCING_COLOR
           vICol = instanceColor;
         #endif
+        #ifdef USE_COLOR
+          vICol *= color;
+        #endif
         wp = modelMatrix * wp;
         vN = normalize(mat3(modelMatrix) * nrm);
         if (uSway > 0.0) {
@@ -166,11 +153,59 @@ export function silhouette(kit: Kit, o: SilhouetteOpts) {
         }
         vWP = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
-      }`,
+      }`;
+
+export function silhouette(kit: Kit, o: SilhouetteOpts) {
+  const uniforms = {
+    ...kit.uniforms,
+    uColor: { value: new THREE.Color(o.color) },
+    uMap: { value: o.map ?? null },
+    uAlphaTest: { value: o.alphaTest ?? 0.5 },
+    uSway: { value: o.sway ?? 0 },
+    uSwayFreq: { value: o.swayFreq ?? 1.1 },
+    uSwayH: { value: o.swayHeight ?? 10 },
+    uFogMax: { value: o.fogMax ?? 1 },
+    uGrain: { value: o.grain ?? 0.04 },
+    uLightDir: { value: (o.light ?? new THREE.Vector3(0, 1, 0)).clone().normalize() },
+    uRimCol: { value: new THREE.Color(o.rim ?? 0) },
+    uRimPow: { value: o.rimPower ?? 2.5 },
+    uTransCol: { value: new THREE.Color(o.trans ?? 0) },
+    uShade: { value: new THREE.Color(o.shade ?? 0) },
+    uHi: { value: new THREE.Color(o.hi ?? 0) },
+    uMapShade: { value: new THREE.Vector2(...(o.mapShade ?? [1, 1])) },
+    uRings: { value: o.rings ?? 0 },
+    uTip: { value: new THREE.Color(o.tip ?? 0) },
+    uDetail: { value: o.detail?.tex ?? null },
+    uDetailRep: { value: new THREE.Vector2(...(o.detail?.repeat ?? [1, 1])) },
+    uDetailAmt: { value: o.detail?.amount ?? 0 },
+    uTri: { value: o.triplanar ?? 0 },
+    uUnder: { value: new THREE.Color(o.under ?? 0) },
+  };
+  const defines: Record<string, string> = {};
+  if (o.map) defines.USE_ALPHA_TEX = '';
+  if (o.merged) defines.MERGED_ORIGIN = '';
+  if (o.rim !== undefined) defines.USE_RIM = '';
+  if (o.trans !== undefined) defines.USE_TRANS = '';
+  if (o.shade !== undefined) defines.USE_TOON = '';
+  if (o.hi !== undefined) defines.USE_HI = '';
+  if (o.mapShade) defines.USE_MAP_SHADE = '';
+  if (o.rings) defines.USE_RINGS = '';
+  if (o.bark) defines.USE_BARK = '';
+  if (o.tip !== undefined) defines.USE_TIP = '';
+  if (o.detail) defines.USE_DETAIL = '';
+  if (o.triplanar) defines.USE_TRI = '';
+  if (o.under !== undefined) defines.USE_UNDER = '';
+  const mat = new THREE.ShaderMaterial({
+    uniforms,
+    defines,
+    vertexColors: !!o.vertexColors,
+    side: o.side ?? THREE.FrontSide,
+    vertexShader: SIL_VERT,
     fragmentShader: header(kit) + /* glsl */ `
       uniform vec3 uColor; uniform sampler2D uMap; uniform float uAlphaTest; uniform float uFogMax; uniform float uGrain;
       uniform vec3 uLightDir; uniform vec3 uRimCol; uniform float uRimPow; uniform vec3 uTransCol; uniform vec3 uShade;
       uniform vec3 uHi; uniform vec2 uMapShade; uniform float uRings; uniform vec3 uTip;
+      uniform sampler2D uDetail; uniform vec2 uDetailRep; uniform float uDetailAmt; uniform float uTri; uniform vec3 uUnder;
       varying vec3 vWP; varying vec2 vUv; varying vec3 vN; varying vec3 vICol;
       void main(){
         float paint = 1.0;
@@ -188,18 +223,33 @@ export function silhouette(kit: Kit, o: SilhouetteOpts) {
         #ifdef USE_TIP
           base = mix(uColor, uTip, smoothstep(0.0, 1.0, vUv.y));
         #endif
+        #ifdef USE_UNDER
+          base = mix(base, uUnder, smoothstep(0.05, -0.45, normalize(vN).y));
+        #endif
         vec3 col = base * vICol;
+        float sh = shadowAt(vWP, normalize(vN));
         #ifdef USE_TOON
           float ndl = dot(n, uLightDir);
-          col = mix(uShade * vICol, col, smoothstep(-0.05, 0.22, ndl));
+          col = mix(uShade * vICol, col, smoothstep(-0.05, 0.22, ndl) * sh);
           #ifdef USE_HI
-            col = mix(col, uHi * vICol, smoothstep(0.5, 0.68, ndl));
+            col = mix(col, uHi * vICol, smoothstep(0.5, 0.68, ndl) * sh);
           #endif
         #endif
         col *= paint;
         #ifdef USE_RINGS
           float ring = abs(fract(vUv.x * uRings) - 0.5) * 2.0;
           col *= 0.84 + 0.2 * smoothstep(0.15, 0.6, ring);
+        #endif
+        #ifdef USE_DETAIL
+          float dt = texture2D(uDetail, vUv * uDetailRep).r;
+          col *= mix(1.0 - uDetailAmt, 1.0 + uDetailAmt * 0.35, dt);
+        #endif
+        #ifdef USE_TRI
+          vec3 bw = abs(normalize(vN));
+          bw /= (bw.x + bw.y + bw.z);
+          vec4 tx1 = texture2D(uGDetail, vWP.yz * uTri), tx2 = texture2D(uGDetail, vWP.xz * uTri), tx3 = texture2D(uGDetail, vWP.xy * uTri);
+          vec4 tri = tx1 * bw.x + tx2 * bw.y + tx3 * bw.z;
+          col *= (0.78 + 0.3 * tri.g) * (0.9 + 0.2 * tri.r) * (1.0 - tri.a * 0.35);
         #endif
         #ifdef USE_BARK
           float fis = vnoise(vec2(vUv.y * 26.0, vUv.x * 3.0)) * 0.65 + vnoise(vec2(vUv.y * 60.0, vUv.x * 9.0)) * 0.35;
@@ -208,15 +258,34 @@ export function silhouette(kit: Kit, o: SilhouetteOpts) {
         col += (vnoise(vWP.xy * 7.0 + vWP.z * 3.0) - 0.5) * uGrain;
         #ifdef USE_RIM
           float edge = pow(1.0 - clamp(dot(n, -v), 0.0, 1.0), uRimPow);
-          col += uRimCol * edge * (0.25 + 0.75 * max(dot(n, uLightDir), 0.0));
+          col += uRimCol * edge * (0.25 + 0.75 * max(dot(n, uLightDir), 0.0) * sh);
         #endif
         #ifdef USE_TRANS
-          col += uTransCol * pow(max(dot(v, uLightDir), 0.0), 8.0);
+          col += uTransCol * pow(max(dot(v, uLightDir), 0.0), 8.0) * (0.35 + 0.65 * sh);
         #endif
         col = applyFog(col, vWP, uFogMax);
         gl_FragColor = vec4(col, 1.0);
       }`,
   });
+  if (o.shadow !== false) {
+    // companion material for the shadow pass: same motion, only depth
+    mat.userData.depthMat = new THREE.ShaderMaterial({
+      uniforms,
+      defines,
+      vertexColors: !!o.vertexColors,
+      side: o.map ? THREE.DoubleSide : THREE.FrontSide,
+      vertexShader: SIL_VERT,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D uMap; uniform float uAlphaTest; varying vec2 vUv;
+        void main(){
+          #ifdef USE_ALPHA_TEX
+            if (texture2D(uMap, vUv).a < uAlphaTest) discard;
+          #endif
+          gl_FragColor = vec4(1.0);
+        }`,
+    });
+  }
+  return mat;
 }
 
 /* --------------------------------------------------------------- ground */
@@ -238,7 +307,10 @@ export function groundMaterial(kit: Kit, body: string, fogMax = 1, extra: Record
       varying vec3 vWP; varying vec3 vN;
       void main(){
         vec3 v = normalize(vWP - cameraPosition);
-        vec3 col = groundColor(vWP, normalize(vN), v);
+        vec3 nn = normalize(vN);
+        vec3 col = groundColor(vWP, nn, v);
+        float sh = shadowAt(vWP, nn);
+        col = mix(col * uShadowTint, col, sh);
         col = applyFog(col, vWP, uGroundFog);
         gl_FragColor = vec4(col, 1.0);
       }`,
@@ -481,11 +553,14 @@ export function outlineMaterial(color: THREE.ColorRepresentation = '#07050a', th
 }
 
 /** Give every mesh under `root` an outline hull. */
-export function addOutlines(root: THREE.Object3D, mat: THREE.Material) {
+export function addOutlines(root: THREE.Object3D, mat: THREE.Material, minR = 0.03) {
   const meshes: THREE.Mesh[] = [];
   root.traverse((o) => {
     const m = o as THREE.Mesh;
-    if (m.isMesh && m.material !== mat) meshes.push(m);
+    if (!m.isMesh || m.material === mat) return;
+    if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+    if (m.geometry.boundingSphere!.radius * Math.max(m.scale.x, m.scale.y, m.scale.z) < minR) return; // eyes, glints
+    meshes.push(m);
   });
   for (const m of meshes) {
     const hull = new THREE.Mesh(m.geometry, mat);
