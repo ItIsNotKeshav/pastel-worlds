@@ -1,11 +1,11 @@
 import * as THREE from 'three';
-import { makeKit, skyDome, silhouette, groundMaterial, waterMaterial, stars, drift } from '../engine/materials';
+import { makeKit, skyDome, silhouette, groundMaterial, waterMaterial, stars, drift, cloudLayer, outlineMaterial, addOutlines, type CloudItem } from '../engine/materials';
 import { terrain, merge, placed, gnarledTree, taperedTube, instanced } from '../engine/geo';
-import { splatAtlas, glowTexture, grassTexture } from '../engine/textures';
+import { splatAtlas, glowTexture, grassTexture, cloudAtlas, leafCluster } from '../engine/textures';
 import { rng, simplex2, fbm2, smoothstep, range } from '../engine/noise';
 import { circle, flock } from './common';
 import { MOON } from '../engine/glsl';
-import { mushroom, flower, lilyPad, bush } from './flora';
+import { mushroom, flower, lilyPad, bush, foliageBall } from './flora';
 import { deer, hare, wanderer, type Creature } from './fauna';
 import type { BuildCtx, Interactable, World } from '../engine/types';
 
@@ -32,12 +32,12 @@ vec3 skyColor(vec3 dir){
   vec3 right = normalize(cross(uMoonDir, vec3(0.0, 1.0, 0.0)));
   vec3 up = cross(right, uMoonDir);
   vec3 off = dir - uMoonDir * cm;
-  float ang = atan(dot(off, right), -dot(off, up)); // seam points at the ground
+  float ang = atan(dot(off, right), dot(off, up)); // seam points at the ground
   // strokes laid in circles round the moon, as in the drawing
   float circ = vnoise(vec2(ang * 3.2, r * 8.0)) * 0.6 + vnoise(vec2(ang * 10.0, r * 28.0)) * 0.4;
-  float rr = r + (circ - 0.5) * 0.4;
+  float rr = r + (circ - 0.5) * 0.26;
   vec3 c = rings(rr);
-  c *= 0.88 + 0.22 * circ;
+  c *= 0.94 + 0.12 * circ;
   // the moon: chalky white with pink arcs inside the rim
   float arc = smoothstep(0.6, 0.97, r) * smoothstep(0.38, 0.72, vnoise(vec2(ang * 2.4, 5.0)));
   vec3 moon = mix(vec3(1.0, 0.985, 0.985), vec3(0.95, 0.68, 0.80), arc * 0.85);
@@ -56,7 +56,7 @@ const GROUND = /* glsl */ `
 vec3 groundColor(vec3 wp, vec3 n, vec3 v){
   float s = fbm(wp.xz * vec2(0.35, 1.5));
   float s2 = vnoise(wp.xz * vec2(3.0, 0.6));
-  vec3 base = vec3(0.065, 0.035, 0.1) + (s - 0.5) * 0.045 + (s2 - 0.5) * 0.02;
+  vec3 base = vec3(0.065, 0.035, 0.1) + (s - 0.5) * 0.03 + (s2 - 0.5) * 0.01;
   vec3 mflat = normalize(vec3(uMoonDir.x, 0.45, uMoonDir.z));
   float rim = pow(max(dot(n, mflat), 0.0), 5.0);
   base += vec3(0.34, 0.15, 0.4) * rim * 0.32;
@@ -148,6 +148,31 @@ export default function build(ctx: BuildCtx): World {
       : { count: low ? 800 : 1500, rand, size: [3.6, 17], atlas: splatAtlas(), bigShare: 0.08, accept: (d) => Math.acos(Math.min(1, d.dot(moonDir))) > moonR * 1.06 },
   );
   scene.add(starPts);
+  const follow: THREE.Object3D[] = [sky, starPts];
+  if (A) {
+    const R = 420;
+    const cl: CloudItem[] = [];
+    const add = (deg: number, elev: number, wDeg: number, hDeg: number, cell: number, op = 1) => {
+      const th = (deg * Math.PI) / 180;
+      const w = 2 * R * Math.tan(((wDeg * Math.PI) / 180) / 2), h = 2 * R * Math.tan(((hDeg * Math.PI) / 180) / 2);
+      const relA = Math.atan2(Math.sin(-th), Math.cos(-th));
+      const nearMoon = smoothstep(0.75, 0.15, Math.abs(relA)) * smoothstep(0.7, 0.3, Math.abs((elev * Math.PI) / 180 - 0.42));
+      cl.push({ pos: new THREE.Vector3(Math.sin(th) * R, R * Math.tan((elev * Math.PI) / 180) - h * 0.12, -Math.cos(th) * R), w, h, cell, flip: relA > 0, back: nearMoon, opacity: op });
+    };
+    // thin banks drifting past the moon, cumulus low on the horizon
+    add(-58, 4.5, 34, 13, 1);
+    add(-30, 5, 22, 9, 3, 0.95);
+    add(44, 5, 30, 16, 0);
+    add(80, 4.5, 26, 10, 3);
+    add(130, 5, 36, 12, 1);
+    add(205, 4.5, 30, 17, 0);
+    add(280, 5, 38, 11, 1);
+    const clouds = cloudLayer(kit, cloudAtlas(11), cl, {
+      lit: '#d2a8e6', shade: '#3a2258', rim: '#ffe6ff', bottom: '#24143c', backBody: '#3c2456', backRim: '#ffd8ff',
+    });
+    scene.add(clouds);
+    follow.push(clouds);
+  }
 
   /* ------------------------------------------------------- the great tree */
   const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
@@ -191,7 +216,7 @@ export default function build(ctx: BuildCtx): World {
     }
   }
   const barkMat = A
-    ? silhouette(kit, { color: '#120a14', shade: '#07040a', light: moonDir, rim: '#9a62c8', rimPower: 2.6, fogMax: 0.7, grain: 0.03, sway: 0.05, swayHeight: 14 })
+    ? silhouette(kit, { color: '#2a1c2a', shade: '#09060c', hi: '#4a3450', light: moonDir, rim: '#b07ae0', rimPower: 2.4, bark: true, fogMax: 0.7, grain: 0.0, sway: 0.05, swayHeight: 14 })
     : silhouette(kit, { color: '#0c0810', fogMax: 0.7, grain: 0.05, sway: 0.05, swayHeight: 14 });
   const tree = new THREE.Mesh(merge(treeGeos), barkMat);
   scene.add(tree);
@@ -239,6 +264,7 @@ export default function build(ctx: BuildCtx): World {
   tail.rotation.x = 2.6;
   owl.add(body, headG, wingL, wingR, tail);
   owl.scale.setScalar(1.35);
+  if (A) addOutlines(owl, outlineMaterial('#060308', 0.012));
   const perch = P(0.2, 8.27);
   owl.position.copy(perch);
   scene.add(owl);
@@ -291,7 +317,7 @@ export default function build(ctx: BuildCtx): World {
     colliders.push(circle(x, z, 0.4 * s));
   }
   const oldMat = A
-    ? silhouette(kit, { color: '#120a14', light: moonDir, rim: '#7a4ca8', rimPower: 2.6, fogMax: 0.85, sway: 0.06, swayHeight: 8 })
+    ? silhouette(kit, { color: '#22161f', shade: '#09060c', light: moonDir, rim: '#8a5cb8', rimPower: 2.6, bark: true, fogMax: 0.85, sway: 0.06, swayHeight: 8 })
     : silhouette(kit, { color: '#0c0810', fogMax: 0.85, sway: 0.06, swayHeight: 8 });
   variants.forEach((g, i) => items[i].length && scene.add(instanced(g, oldMat, items[i])));
 
@@ -305,7 +331,7 @@ export default function build(ctx: BuildCtx): World {
   const grassMat = silhouette(
     kit,
     A
-      ? { color: '#0e0816', map: grassTexture(), alphaTest: 0.5, sway: 0.14, swayHeight: 1, swayFreq: 1.4, fogMax: 0.7, side: THREE.DoubleSide, light: moonDir, trans: '#4a1e58' }
+      ? { color: '#0c0614', tip: '#43285e', map: grassTexture(), alphaTest: 0.5, sway: 0.14, swayHeight: 1, swayFreq: 1.4, fogMax: 0.7, side: THREE.DoubleSide, light: moonDir, trans: '#3a1a4a' }
       : { color: '#0c0810', map: grassTexture(), alphaTest: 0.5, sway: 0.14, swayHeight: 1, swayFreq: 1.4, fogMax: 0.7, side: THREE.DoubleSide },
   );
   const tufts: { x: number; y: number; z: number; ry: number; s: number; sy: number }[] = [];
@@ -336,9 +362,9 @@ export default function build(ctx: BuildCtx): World {
 
   /* ------------------------------------------------- bushes, flowers, fungi */
   const bushMat = A
-    ? silhouette(kit, { color: '#1c1028', shade: '#0a0610', light: moonDir, rim: '#8a58b8', rimPower: 2.4, fogMax: 0.8 })
+    ? silhouette(kit, { color: '#3a2a5a', shade: '#0e0818', hi: '#6a4a8a', light: moonDir, rim: '#c890f0', rimPower: 2.4, map: leafCluster(), alphaTest: 0.5, mapShade: [0.55, 1.2], side: THREE.DoubleSide, fogMax: 0.8, sway: 0.05, swayHeight: 1.5 })
     : silhouette(kit, { color: '#0c0810', fogMax: 0.8 });
-  const bushGeos = [0, 1].map(() => bush(rand));
+  const bushGeos = [0, 1].map((i) => (A ? foliageBall(rand, 0.8 + i * 0.3, 24 + i * 6) : bush(rand)));
   const bushSpots: { x: number; y: number; z: number; ry: number; s: number }[][] = [[], []];
   for (let i = 0; i < (low ? 24 : 44); i++) {
     const a = rand() * Math.PI * 2, d = 10 + rand() * 70;
@@ -415,6 +441,7 @@ export default function build(ctx: BuildCtx): World {
   const dry = (x: number, z: number) => Math.hypot(x - POND.x, z - POND.z) > POND.r + 0.5;
   for (let i = 0; i < 2; i++) {
     const d = wanderer(deer(fur, i === 0), { home: { x: POND.x - 4 + i * 6, z: POND.z + 6, r: 18 }, speed: 0.9, flee: 9, fleeSpeed: 5.5, surfaceAt: heightAt, ok: dry, idle: [4, 10], rand, cull: 90 });
+    if (A) addOutlines(d.root, outlineMaterial('#0a0608', 0.016));
     scene.add(d.root);
     critters.push(d);
   }
@@ -428,6 +455,7 @@ export default function build(ctx: BuildCtx): World {
   for (let i = 0; i < (low ? 3 : 5); i++) {
     const a = rand() * Math.PI * 2, dd = 12 + rand() * 35;
     const r = wanderer(hare(bunny, 0.85), { home: { x: Math.cos(a) * dd, z: Math.sin(a) * dd, r: 12 }, speed: 1.3, flee: 4, fleeSpeed: 4.8, hop: 0.2, surfaceAt: heightAt, ok: dry, idle: [1, 5], rand, cull: 55 });
+    if (A) addOutlines(r.root, outlineMaterial('#0a0608', 0.012));
     scene.add(r.root);
     critters.push(r);
   }
@@ -449,8 +477,11 @@ export default function build(ctx: BuildCtx): World {
     memoryColor: '#ffb5ea',
     interactables: [hootSpot],
     ambience: 'night',
-    post: A ? { warp: 0, grain: 0, vignette: 0.32, bloom: 0.9, threshold: 0.66, saturation: 1.1 } : { warp: 2.2, grain: 0.9, vignette: 0.3 },
-    followCamera: [sky, starPts],
+    post: A
+      ? { warp: 0, grain: 0, vignette: 0.32, bloom: 0.9, threshold: 0.66, saturation: 1.1, rays: 0.32, flare: 0.3, lightColor: '#eccaff' }
+      : { warp: 1.1, grain: 0.5, vignette: 0.28 },
+    lightDir: moonDir,
+    followCamera: follow,
     update(t, dt, f) {
       (flies.material as THREE.ShaderMaterial).uniforms.uCenter.value.set(f.camera.position.x, f.playerPos.y + 2.5, f.camera.position.z);
       bats.update(t, dt);

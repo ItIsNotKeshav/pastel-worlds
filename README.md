@@ -18,8 +18,8 @@ Each world starts from the exact view of the original drawing. Six glowing memor
 
 Every world can be drawn two ways, switched live with the Pastel / Anime toggle (or **T**) without losing your place:
 
-- **Pastel** stays close to the original drawings: crayon-stroke skies, flat silhouettes, paper grain and wobbly edges.
-- **Anime** is a painted-background look: smooth gradients, lit clouds, textured moons, rim-lit silhouettes, cel-shaded animals, surf foam, snow sparkle and bloom.
+- **Pastel** stays close to the original drawings: soft crayon-stroke skies, flat silhouettes and a light paper grain.
+- **Anime** is a painted-background look: hand-built cumulus clouds with silver linings, coconut palms with ringed trunks, leafy bushes, snow-laden firs, three-tone cel shading with rim light, outlined animals, light shafts and lens flare, sun glitter and surf foam on the sea, snow sparkle and bloom.
 
 ### Anime screenshots
 
@@ -29,9 +29,11 @@ Every world can be drawn two ways, switched live with the Pastel / Anime toggle 
 | ![The Moon Watcher, anime](docs/screenshots/moon-watcher-anime.jpg) | ![Pines and a fox on the mountaintop, anime](docs/screenshots/moon-watcher-pines-anime.jpg) |
 | ![Owl Moon, anime](docs/screenshots/owl-moon-anime.jpg) | ![The lily pond in Owl Moon, anime](docs/screenshots/owl-moon-pond-anime.jpg) |
 
-For comparison, Palm Dusk in the pastel style:
+For comparison, the pastel style:
 
-![Palm Dusk, pastel](docs/screenshots/palm-dusk-pastel.jpg)
+| | |
+| --- | --- |
+| ![Palm Dusk, pastel](docs/screenshots/palm-dusk-pastel.jpg) | ![Owl Moon, pastel](docs/screenshots/owl-moon-pastel.jpg) |
 
 ## Controls
 
@@ -42,7 +44,7 @@ For comparison, Palm Dusk in the pastel style:
 
 - [Astro](https://astro.build) for static pages and image optimisation; each world is a code-split chunk loaded only on its page.
 - [Three.js](https://threejs.org) with custom unlit shaders: skies, distance fog that fades into the sky behind each object, instanced palms, pines, grass and flowers, and two final passes: a "paper" pass for pastel, a two-level bloom and grade for anime.
-- Animals are built from primitives and baked per material to keep draw calls low (roughly 40 to 70 per frame).
+- Clouds come from a procedurally painted atlas drawn as billboards in one draw call; animals are built from primitives and baked per material. A frame stays around 50 to 100 draw calls.
 - Ambient sound is synthesised with the Web Audio API, so there are no audio files.
 - Resolution adapts at runtime to keep frame times smooth on slower phones.
 

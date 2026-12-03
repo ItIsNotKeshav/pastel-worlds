@@ -188,3 +188,163 @@ export function paperTexture(size = 256) {
   return t;
 }
 
+
+/* ----------------------------------------------------------- anime assets */
+
+/**
+ * 2x2 atlas of painted cumulus clouds. Channels (premultiplied by alpha):
+ * r = how lit the surface is (light from the upper right), g = rim facing the
+ * light, b = closeness to a puff's outline (for backlit silver linings). Shaders colour them per world.
+ * Cells: 0 towering, 1 wide, 2 flat bank, 3 small puff.
+ */
+export function cloudAtlas(seed = 3) {
+  const CW = 512, CH = 384, W = CW * 2, H = CH * 2;
+  const R = new Float32Array(W * H), G = new Float32Array(W * H), B = new Float32Array(W * H), A = new Float32Array(W * H);
+  const r = rng(seed);
+  const L = [0.55, 0.62, 0.56];
+  const ll = Math.hypot(L[0], L[1], L[2]);
+  L[0] /= ll; L[1] /= ll; L[2] /= ll;
+  const L2 = Math.hypot(L[0], L[1]);
+  for (let kind = 0; kind < 4; kind++) {
+    const ox = (kind % 2) * CW;
+    const oy = Math.floor(kind / 2) * CH; // top-left of the cell, y down
+    const baseY = CH * 0.88;
+    const n = [34, 30, 26, 16][kind];
+    const puffs: { x: number; y: number; r: number; s: number }[] = [];
+    for (let i = 0; i < n; i++) {
+      const u = r();
+      let x = 0, y = 0, rad = 0;
+      if (kind === 0) {
+        x = CW * (0.18 + 0.64 * u);
+        rad = CH * (0.07 + 0.11 * r());
+        y = baseY - rad * 0.55 - r() * Math.sin(Math.PI * u) * CH * 0.6;
+      } else if (kind === 1) {
+        x = CW * (0.07 + 0.86 * u);
+        rad = CH * (0.06 + 0.09 * r());
+        y = baseY - rad * 0.5 - r() * Math.pow(Math.sin(Math.PI * u), 0.7) * CH * 0.36;
+      } else if (kind === 2) {
+        x = CW * (0.04 + 0.92 * u);
+        rad = CH * (0.045 + 0.055 * r());
+        y = baseY - rad * 0.4 - r() * CH * 0.1;
+      } else {
+        x = CW * (0.24 + 0.52 * u);
+        rad = CH * (0.06 + 0.08 * r());
+        y = baseY - rad * 0.5 - r() * Math.sin(Math.PI * u) * CH * 0.28;
+      }
+      puffs.push({ x, y, r: rad, s: r() * 10 });
+    }
+    puffs.sort((a, b) => a.y - b.y); // upper puffs first, lower ones overlap them
+    for (const p of puffs) {
+      const x0 = Math.max(0, Math.floor(p.x - p.r * 1.1)), x1 = Math.min(CW - 1, Math.ceil(p.x + p.r * 1.1));
+      const y0 = Math.max(0, Math.floor(p.y - p.r * 1.1)), y1 = Math.min(CH - 1, Math.ceil(Math.min(p.y + p.r * 1.1, baseY + 2)));
+      for (let py = y0; py <= y1; py++) {
+        for (let px = x0; px <= x1; px++) {
+          const dx = (px - p.x) / p.r, dy = (py - p.y) / p.r;
+          const d = Math.hypot(dx, dy);
+          const ang = Math.atan2(dy, dx);
+          const rr = 1 + 0.05 * Math.sin(ang * 7 + p.s) + 0.03 * Math.sin(ang * 13 + p.s * 2);
+          if (d > rr) continue;
+          let a = Math.min(1, ((rr - d) * p.r) / 1.4);
+          a *= Math.min(1, Math.max(0, (baseY + 1.5 - py) / 2.5));
+          if (a <= 0) continue;
+          const nx = dx, ny = -dy, nz = Math.sqrt(Math.max(0, 1 - Math.min(1, d * d)));
+          const lit = nx * L[0] + ny * L[1] + nz * L[2];
+          const t = Math.min(1, Math.max(0, (lit - 0.12) / 0.32));
+          const litS = t * t * (3 - 2 * t) * 0.75 + Math.max(0, lit) * 0.25;
+          const facing = d > 0.001 ? (nx * L[0] + ny * L[1]) / (d * L2) : 0;
+          const rim = Math.pow(Math.min(1, d / rr), 6) * Math.max(0, facing);
+          const edge = Math.pow(Math.min(1, d / rr), 5) * (py < baseY - 3 ? 1 : 0.2);
+          const i = (H - 1 - (oy + py)) * W + (ox + px);
+          R[i] = litS * a + R[i] * (1 - a);
+          G[i] = rim * a + G[i] * (1 - a);
+          B[i] = edge * a + B[i] * (1 - a);
+          A[i] = a + A[i] * (1 - a);
+        }
+      }
+    }
+  }
+  const data = new Uint8Array(W * H * 4);
+  for (let i = 0; i < W * H; i++) {
+    const a = A[i];
+    data[i * 4] = Math.round(Math.min(1, R[i]) * 255);
+    data[i * 4 + 1] = Math.round(Math.min(1, G[i]) * 255);
+    data[i * 4 + 2] = Math.round(Math.min(1, B[i]) * 255);
+    data[i * 4 + 3] = Math.round(a * 255);
+  }
+  const tex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat);
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/** Coconut-palm frond for the anime look: broad tapered leaflets; r = shade, a = coverage. */
+export function frondTextureAnime() {
+  const W = 512, H = 160;
+  const { c, g } = canvas(W, H);
+  const r = rng(44);
+  const rib = (t: number) => H / 2 + Math.sin(t * Math.PI) * 4;
+  for (let i = 0; i < 64; i++) {
+    const t = 0.03 + (i / 64) * 0.95;
+    const x = t * W;
+    const env = Math.sin(Math.min(1, t * 1.08) * Math.PI * 0.94);
+    const len = (H / 2 - 6) * (0.3 + 0.7 * env);
+    for (const side of [-1, 1]) {
+      const back = 18 + r() * 14;
+      const w = 5 - t * 2.5;
+      const by = rib(t);
+      const tipX = x + back, tipY = by + side * len * (0.92 + r() * 0.08);
+      const grd = g.createLinearGradient(x, by, tipX, tipY);
+      grd.addColorStop(0, 'rgb(70,70,70)');
+      grd.addColorStop(0.55, 'rgb(190,190,190)');
+      grd.addColorStop(1, 'rgb(255,255,255)');
+      g.fillStyle = grd;
+      g.beginPath();
+      g.moveTo(x - w, by);
+      g.quadraticCurveTo(x + back * 0.25 - w * side * 0.2, by + side * len * 0.55, tipX, tipY);
+      g.quadraticCurveTo(x + back * 0.45 + w, by + side * len * 0.5, x + w, by);
+      g.closePath();
+      g.fill();
+    }
+  }
+  g.strokeStyle = 'rgb(60,60,60)';
+  g.lineWidth = 5;
+  g.lineCap = 'round';
+  g.beginPath();
+  for (let i = 0; i <= 40; i++) {
+    const t = i / 40;
+    i === 0 ? g.moveTo(t * W, rib(t)) : g.lineTo(t * (W - 6), rib(t));
+  }
+  g.stroke();
+  return finish(c);
+}
+
+/** A cluster of small leaves for foliage cards; r = shade, a = coverage. */
+export function leafCluster() {
+  const S = 256;
+  const { c, g } = canvas(S, S);
+  const r = rng(77);
+  for (let i = 0; i < 70; i++) {
+    const a = r() * Math.PI * 2;
+    const d = Math.sqrt(r()) * S * 0.36;
+    const x = S / 2 + Math.cos(a) * d, y = S / 2 + Math.sin(a) * d;
+    const len = 18 + r() * 16, wid = 7 + r() * 5;
+    const rot = a + (r() - 0.5) * 1.2;
+    g.save();
+    g.translate(x, y);
+    g.rotate(rot);
+    const grd = g.createLinearGradient(0, -wid, 0, wid);
+    const v = Math.round(120 + r() * 135);
+    grd.addColorStop(0, `rgb(${v},${v},${v})`);
+    grd.addColorStop(1, `rgb(${Math.round(v * 0.55)},${Math.round(v * 0.55)},${Math.round(v * 0.55)})`);
+    g.fillStyle = grd;
+    g.beginPath();
+    g.moveTo(-len / 2, 0);
+    g.quadraticCurveTo(0, -wid, len / 2, 0);
+    g.quadraticCurveTo(0, wid, -len / 2, 0);
+    g.fill();
+    g.restore();
+  }
+  return finish(c);
+}

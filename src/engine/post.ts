@@ -110,6 +110,7 @@ export class PaperPass implements Post {
 
 export interface Post {
   setSize(w: number, h: number, dpr: number): void;
+  setLight?(uv: THREE.Vector2, strength: number): void;
   render(scene: THREE.Scene, camera: THREE.Camera): void;
   fade: number;
   dispose(): void;
@@ -127,22 +128,49 @@ export class AnimePass implements Post {
   private b: THREE.WebGLRenderTarget;
   private c: THREE.WebGLRenderTarget;
   private d: THREE.WebGLRenderTarget;
+  private e: THREE.WebGLRenderTarget;
   private scene = new THREE.Scene();
   private cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private quad: THREE.Mesh;
+  private rays: THREE.ShaderMaterial;
   private bright: THREE.ShaderMaterial;
   private blur: THREE.ShaderMaterial;
   private comp: THREE.ShaderMaterial;
   private _fade = 1;
 
-  constructor(private renderer: THREE.WebGLRenderer, samples: number, cfg: { vignette: number; bloom?: number; threshold?: number; saturation?: number }) {
+  constructor(
+    private renderer: THREE.WebGLRenderer,
+    samples: number,
+    cfg: { vignette: number; bloom?: number; threshold?: number; saturation?: number; rays?: number; flare?: number; lightColor?: THREE.ColorRepresentation },
+  ) {
     const opts = { type: THREE.UnsignedByteType, depthBuffer: false, stencilBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter };
     this.target = new THREE.WebGLRenderTarget(4, 4, { samples, type: THREE.UnsignedByteType, depthBuffer: true, stencilBuffer: false });
     this.a = new THREE.WebGLRenderTarget(4, 4, opts);
     this.b = new THREE.WebGLRenderTarget(4, 4, opts);
     this.c = new THREE.WebGLRenderTarget(4, 4, opts);
     this.d = new THREE.WebGLRenderTarget(4, 4, opts);
-    [this.target, this.a, this.b, this.c, this.d].forEach((t) => (t.texture.colorSpace = THREE.NoColorSpace));
+    this.e = new THREE.WebGLRenderTarget(4, 4, opts);
+    [this.target, this.a, this.b, this.c, this.d, this.e].forEach((t) => (t.texture.colorSpace = THREE.NoColorSpace));
+    this.rays = new THREE.ShaderMaterial({
+      uniforms: { tSrc: { value: null }, uL: { value: new THREE.Vector2(0.5, 0.5) } },
+      vertexShader: FS_VERT,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tSrc; uniform vec2 uL; varying vec2 vUv;
+        void main(){
+          vec2 d = (vUv - uL) * (0.92 / 36.0);
+          vec2 uv = vUv;
+          float w = 1.0;
+          vec3 acc = vec3(0.0);
+          for (int i = 0; i < 36; i++) {
+            uv -= d;
+            acc += texture2D(tSrc, uv).rgb * w;
+            w *= 0.955;
+          }
+          gl_FragColor = vec4(acc / 13.0, 1.0);
+        }`,
+      depthTest: false,
+      depthWrite: false,
+    });
 
     this.bright = new THREE.ShaderMaterial({
       uniforms: { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uThreshold: { value: cfg.threshold ?? 0.68 } },
@@ -179,6 +207,12 @@ export class AnimePass implements Post {
         tScene: { value: this.target.texture },
         tA: { value: this.a.texture },
         tC: { value: this.c.texture },
+        tE: { value: this.e.texture },
+        uL: { value: new THREE.Vector2(0.5, 0.5) },
+        uLS: { value: 0 },
+        uLCol: { value: new THREE.Color(cfg.lightColor ?? '#ffd8a0') },
+        uRays: { value: cfg.rays ?? 0 },
+        uFlare: { value: cfg.flare ?? 0 },
         uRes: { value: new THREE.Vector2(4, 4) },
         uBloom: { value: cfg.bloom ?? 0.9 },
         uSat: { value: cfg.saturation ?? 1.08 },
@@ -188,7 +222,8 @@ export class AnimePass implements Post {
       },
       vertexShader: FS_VERT,
       fragmentShader: /* glsl */ `
-        uniform sampler2D tScene; uniform sampler2D tA; uniform sampler2D tC;
+        uniform sampler2D tScene; uniform sampler2D tA; uniform sampler2D tC; uniform sampler2D tE;
+        uniform vec2 uL; uniform float uLS; uniform vec3 uLCol; uniform float uRays; uniform float uFlare;
         uniform vec2 uRes; uniform float uBloom; uniform float uSat; uniform float uVignette; uniform float uFade; uniform float uTime;
         varying vec2 vUv;
         float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
@@ -196,6 +231,30 @@ export class AnimePass implements Post {
           vec3 c = texture2D(tScene, vUv).rgb;
           vec3 g = texture2D(tA, vUv).rgb * 0.55 + texture2D(tC, vUv).rgb * 0.75;
           c += g * uBloom;
+          if (uLS > 0.001) {
+            float asp = uRes.x / uRes.y;
+            // light shafts through gaps in the trees
+            c += texture2D(tE, vUv).rgb * uLCol * uRays * uLS;
+            // lens ghosts and a soft horizontal streak, dimmed when the light is hidden
+            vec3 lp = texture2D(tA, uL).rgb;
+            float vis = clamp(max(lp.r, max(lp.g, lp.b)) * 2.2, 0.0, 1.0) * uLS * uFlare;
+            if (vis > 0.001) {
+              vec2 toC = vec2(0.5) - uL;
+              vec3 fl = vec3(0.0);
+              for (int k = 0; k < 4; k++) {
+                float fk = float(k);
+                float t = 0.45 + fk * 0.42;
+                vec2 gp = uL + toC * 2.0 * t;
+                float r = 0.025 + fk * 0.018 + (k == 2 ? 0.05 : 0.0);
+                float dd = length((vUv - gp) * vec2(asp, 1.0));
+                float disc = smoothstep(r, r * 0.55, dd) * (k == 2 ? 0.35 : 1.0) + smoothstep(r * 1.02, r * 0.9, dd) * smoothstep(r * 0.8, r * 0.95, dd) * 0.6;
+                vec3 tint = k == 0 ? vec3(1.0, 0.75, 0.5) : k == 1 ? vec3(0.55, 0.85, 1.0) : k == 2 ? vec3(0.9, 0.6, 1.0) : vec3(0.6, 1.0, 0.75);
+                fl += disc * tint * 0.07;
+              }
+              float streak = exp(-abs(vUv.y - uL.y) * 90.0) * exp(-abs((vUv.x - uL.x) * asp) * 1.6) * 0.22;
+              c += (fl + streak * uLCol) * vis;
+            }
+          }
           // gentle shoulder on the brightest channel, so hues do not shift as they clip
           float m = max(c.r, max(c.g, c.b));
           c *= (m / (1.0 + max(m - 0.9, 0.0) * 1.2)) / max(m, 1e-4);
@@ -218,6 +277,12 @@ export class AnimePass implements Post {
     this.scene.add(this.quad);
   }
 
+  setLight(uv: THREE.Vector2, strength: number) {
+    this.comp.uniforms.uL.value.copy(uv);
+    this.rays.uniforms.uL.value.copy(uv);
+    this.comp.uniforms.uLS.value = strength;
+  }
+
   setSize(w: number, h: number, dpr: number) {
     const W = Math.max(1, Math.floor(w * dpr));
     const H = Math.max(1, Math.floor(h * dpr));
@@ -225,6 +290,7 @@ export class AnimePass implements Post {
     const qw = Math.max(1, Math.floor(W / 4)), qh = Math.max(1, Math.floor(H / 4));
     this.a.setSize(qw, qh);
     this.b.setSize(qw, qh);
+    this.e.setSize(Math.max(1, Math.floor(W / 6)), Math.max(1, Math.floor(H / 6)));
     const ew = Math.max(1, Math.floor(W / 10)), eh = Math.max(1, Math.floor(H / 10));
     this.c.setSize(ew, eh);
     this.d.setSize(ew, eh);
@@ -253,6 +319,10 @@ export class AnimePass implements Post {
     this.bright.uniforms.tSrc.value = this.target.texture;
     this.bright.uniforms.uTexel.value.set(1 / this.target.width, 1 / this.target.height);
     this.pass(this.bright, this.a);
+    if (this.comp.uniforms.uLS.value > 0.001 && this.comp.uniforms.uRays.value > 0) {
+      this.rays.uniforms.tSrc.value = this.a.texture;
+      this.pass(this.rays, this.e);
+    }
     this.blur.uniforms.tSrc.value = this.a.texture;
     this.blur.uniforms.uDir.value.set(1 / this.a.width, 0);
     this.pass(this.blur, this.b);
@@ -271,7 +341,8 @@ export class AnimePass implements Post {
   }
 
   dispose() {
-    [this.target, this.a, this.b, this.c, this.d].forEach((t) => t.dispose());
+    [this.target, this.a, this.b, this.c, this.d, this.e].forEach((t) => t.dispose());
+    this.rays.dispose();
     this.bright.dispose();
     this.blur.dispose();
     this.comp.dispose();

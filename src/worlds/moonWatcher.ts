@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import { makeKit, skyDome, silhouette, groundMaterial, stars, drift } from '../engine/materials';
+import { makeKit, skyDome, silhouette, groundMaterial, stars, drift, cloudLayer, outlineMaterial, addOutlines, type CloudItem } from '../engine/materials';
 import { terrain, merge, placed, gnarledTree, taperedTube } from '../engine/geo';
-import { splatAtlas, glowTexture } from '../engine/textures';
+import { splatAtlas, glowTexture, cloudAtlas } from '../engine/textures';
 import { rng, simplex2, fbm2, smoothstep, range } from '../engine/noise';
 import { shootingStars, circle } from './common';
 import { MOON } from '../engine/glsl';
@@ -27,12 +27,12 @@ vec3 skyColor(vec3 dir){
   // the blue glow: round the moon and spilling down-left to the horizon
   float g1 = exp(-pow(md / 0.46, 2.0));
   float g2 = exp(-pow(acos(clamp(dot(dir, uGlowDir), -1.0, 1.0)) / 0.36, 2.0)) * 0.85;
-  float g = smoothstep(0.2, 0.62, max(g1, g2) + (n - 0.5) * 0.34);
-  vec3 black = vec3(0.022, 0.024, 0.034) + (n2 - 0.5) * 0.025;
+  float g = smoothstep(0.2, 0.62, max(g1, g2) + (n - 0.5) * 0.22);
+  vec3 black = vec3(0.022, 0.024, 0.034) + (n2 - 0.5) * 0.012;
   vec3 deep = vec3(0.08, 0.29, 0.71);
   vec3 bright = vec3(0.16, 0.44, 0.86);
   vec3 c = mix(black, mix(deep, bright, smoothstep(0.2, 0.9, g1)), g);
-  c *= 0.9 + 0.2 * n2;
+  c *= 0.95 + 0.1 * n2;
   // pale rings round the moon, stroked in circles
   float r = md / uMoonR;
   float ring = smoothstep(1.75, 1.0, r) * (0.55 + 0.45 * sin(r * 20.0 + n * 4.0));
@@ -62,7 +62,7 @@ vec3 groundColor(vec3 wp, vec3 n, vec3 v){
   float s3 = vnoise(wp.xz * vec2(1.3, 7.0));
   vec3 lo = vec3(0.34, 0.58, 0.81);
   vec3 hi = vec3(0.84, 0.92, 0.98);
-  vec3 snow = mix(lo, hi, clamp(s * 0.85 + s2 * 0.35 + (s3 - 0.5) * 0.3 + lit * 0.3 - 0.32, 0.0, 1.0));
+  vec3 snow = mix(lo, hi, clamp(s * 0.75 + s2 * 0.25 + (s3 - 0.5) * 0.15 + lit * 0.32 - 0.24, 0.0, 1.0));
   float rs = fbm(vec2(wp.x + wp.z, wp.y * 2.5) * 0.6);
   vec3 rock = vec3(0.06, 0.11, 0.23) + (rs - 0.5) * 0.08;
   vec3 c = mix(snow, rock, steep);
@@ -111,7 +111,10 @@ vec3 skyColor(vec3 dir){
   if (band > 0.01) {
     float neb = fbm3(dir * 5.0);
     float dust = smoothstep(0.45, 0.75, fbm3(dir * 11.0 + 3.0));
-    c += vec3(0.2, 0.25, 0.4) * band * (0.35 + 0.65 * neb) * (1.0 - dust * 0.65) * 0.55 * smoothstep(0.02, 0.35, e);
+    float core = exp(-b * b / 0.004);
+    vec3 tint = mix(vec3(0.18, 0.24, 0.45), vec3(0.42, 0.3, 0.55), smoothstep(0.35, 0.7, fbm3(dir * 3.0 + 7.0)));
+    c += tint * band * (0.35 + 0.65 * neb) * (1.0 - dust * 0.7) * 0.6 * smoothstep(0.02, 0.35, e);
+    c += vec3(0.5, 0.48, 0.6) * core * neb * (1.0 - dust) * 0.18 * smoothstep(0.02, 0.35, e);
   }
   c = mix(c, haze(), (1.0 - smoothstep(0.0, 0.09, dir.y)) * 0.5);
   vec2 uv = moonUV(dir, uMoonDir, uMoonR);
@@ -232,6 +235,42 @@ export default function build(ctx: BuildCtx): World {
   scene.add(starPts);
 
   const meteors = shootingStars(kit, rand, 10, (d) => Math.acos(Math.min(1, d.dot(moonDir))) > moonR * 1.4);
+  const follow: THREE.Object3D[] = [sky, starPts];
+  if (A) {
+    const atlasC = cloudAtlas(8);
+    const pal = { lit: '#c6d4ee', shade: '#30406c', rim: '#f2f6ff', bottom: '#1c2850', backBody: '#2a3864', backRim: '#e8f0ff' };
+    const moonTheta = Math.atan2(moonDir.x, -moonDir.z);
+    const rel = (th: number) => Math.atan2(Math.sin(moonTheta - th), Math.cos(moonTheta - th));
+    // towering moonlit cumulus far out over the cloud sea
+    const R = 430;
+    const sky2: CloudItem[] = [];
+    const add = (deg: number, elev: number, wDeg: number, hDeg: number, cell: number) => {
+      const th = (deg * Math.PI) / 180;
+      const w = 2 * R * Math.tan(((wDeg * Math.PI) / 180) / 2), h = 2 * R * Math.tan(((hDeg * Math.PI) / 180) / 2);
+      sky2.push({ pos: new THREE.Vector3(Math.sin(th) * R, R * Math.tan((elev * Math.PI) / 180) - h * 0.12, -Math.cos(th) * R), w, h, cell, flip: rel(th) < 0, back: smoothstep(0.9, 0.2, Math.abs(rel(th))) });
+    };
+    add(-40, -4.5, 28, 16, 0);
+    add(60, -4, 30, 12, 1);
+    add(110, -4.6, 24, 15, 0);
+    add(170, -4.2, 34, 10, 1);
+    add(230, -4.4, 26, 14, 0);
+    add(290, -4.2, 32, 9, 1);
+    const skyClouds = cloudLayer(kit, atlasC, sky2, pal);
+    scene.add(skyClouds);
+    follow.push(skyClouds);
+    // puffy tops floating on the cloud sea around the mountain
+    const sea: CloudItem[] = [];
+    for (let i = 0; i < (low ? 22 : 40); i++) {
+      const th = rand() * Math.PI * 2;
+      const dist = 90 + Math.pow(rand(), 0.7) * 650;
+      const x = -20 + Math.sin(th) * dist, z = 35 - Math.cos(th) * dist;
+      const size = 30 + rand() * 90 + dist * 0.08;
+      const cell = rand() < 0.5 ? 1 : rand() < 0.5 ? 2 : 3;
+      const thv = Math.atan2(x, -z);
+      sea.push({ pos: new THREE.Vector3(x, -44 + rand() * 4, z), w: size, h: size * (cell === 2 ? 0.45 : 0.62), cell, flip: rel(thv) < 0, back: smoothstep(0.9, 0.2, Math.abs(rel(thv))) * 0.8, opacity: 0.95 });
+    }
+    scene.add(cloudLayer(kit, atlasC, sea, pal, 0.85));
+  }
   scene.add(meteors.group);
 
   /* ------------------------------------------------------------- the beam */
@@ -280,6 +319,7 @@ export default function build(ctx: BuildCtx): World {
   figure.scale.setScalar(1.12);
   const faceYaw = 0.55; // three-quarter profile, as in the drawing
   figure.rotation.y = faceYaw;
+  if (A) addOutlines(figure, outlineMaterial('#04060c', 0.012));
   scene.add(figure);
   const headToMoon = Math.atan2(-moonDir.z, moonDir.x) - faceYaw; // turn the head toward the moon
   head.rotation.y = headToMoon;
@@ -408,6 +448,8 @@ export default function build(ctx: BuildCtx): World {
     : { body: silhouette(kit, { color: '#07070c', fogMax: 0.6 }) };
   const walkOk = (x: number, z: number) => inside(x, z, 2.5);
   const foxC = wanderer(fox(foxMats), { home: { x: -4, z: 22, r: 26 }, speed: 1.1, flee: 5.5, fleeSpeed: 4.2, surfaceAt: heightAt, ok: walkOk, idle: [2, 7], rand, cull: 75 });
+  const line = outlineMaterial('#05070e', 0.012);
+  if (A) addOutlines(foxC.root, line);
   scene.add(foxC.root);
   critters.push(foxC);
   const hareMats = A
@@ -419,6 +461,7 @@ export default function build(ctx: BuildCtx): World {
     : { body: silhouette(kit, { color: '#07070c', fogMax: 0.6 }) };
   for (let i = 0; i < (low ? 2 : 4); i++) {
     const h = wanderer(hare(hareMats, 1.1), { home: { x: -38 + i * 9, z: 30 + (i % 2) * 18, r: 20 }, speed: 1.4, flee: 4.5, fleeSpeed: 4.5, hop: 0.22, surfaceAt: heightAt, ok: walkOk, idle: [1, 5], rand, cull: 60 });
+    if (A) addOutlines(h.root, line);
     scene.add(h.root);
     critters.push(h);
   }
@@ -483,8 +526,11 @@ export default function build(ctx: BuildCtx): World {
     memoryColor: '#cfe6ff',
     interactables: [sitBeside],
     ambience: 'wind',
-    post: A ? { warp: 0, grain: 0, vignette: 0.32, bloom: 0.9, threshold: 0.72, saturation: 1.08 } : { warp: 2.0, grain: 0.85, vignette: 0.3 },
-    followCamera: [sky, starPts],
+    post: A
+      ? { warp: 0, grain: 0, vignette: 0.32, bloom: 0.9, threshold: 0.72, saturation: 1.08, rays: 0.3, flare: 0.35, lightColor: '#bcd4ff' }
+      : { warp: 1.0, grain: 0.5, vignette: 0.28 },
+    lightDir: moonDir,
+    followCamera: follow,
     update(t, dt, f) {
       (snow.material as THREE.ShaderMaterial).uniforms.uCenter.value.copy(f.camera.position);
       meteors.update(dt, f.camera);

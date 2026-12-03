@@ -51,7 +51,19 @@ export interface World {
   memoryColor: THREE.ColorRepresentation;
   interactables: Interactable[];
   ambience: 'shore' | 'wind' | 'night';
-  post: { warp: number; grain: number; vignette: number; bloom?: number; threshold?: number; saturation?: number };
+  post: {
+    warp: number;
+    grain: number;
+    vignette: number;
+    bloom?: number;
+    threshold?: number;
+    saturation?: number;
+    rays?: number;
+    flare?: number;
+    lightColor?: THREE.ColorRepresentation;
+  };
+  /** direction of the sun or moon, for light shafts and lens flare */
+  lightDir?: THREE.Vector3;
   /** Objects that should stay centred on the camera (sky, stars) */
   followCamera: THREE.Object3D[];
   update(t: number, dt: number, f: FrameInfo): void;

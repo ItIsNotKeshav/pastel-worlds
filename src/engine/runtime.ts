@@ -260,8 +260,28 @@ export class Runtime {
       this.post.fade = this.fadeIn * this.fadeIn;
     }
 
+    if (this.post.setLight && this.world.lightDir) this.updateLight();
     this.post.render(this.scene, this.camera);
     this.adapt(dt);
+  }
+
+  private lp = new THREE.Vector3();
+  private luv = new THREE.Vector2();
+  private fwd = new THREE.Vector3();
+  /** Where the sun or moon sits on screen, for light shafts and flare. */
+  private updateLight() {
+    const d = this.world.lightDir!;
+    this.camera.updateMatrixWorld();
+    this.camera.getWorldDirection(this.fwd);
+    const facing = this.fwd.dot(d);
+    let strength = 0;
+    if (facing > 0.05) {
+      this.lp.copy(this.camera.position).addScaledVector(d, 100).project(this.camera);
+      this.luv.set(this.lp.x * 0.5 + 0.5, this.lp.y * 0.5 + 0.5);
+      const edge = Math.max(Math.abs(this.lp.x), Math.abs(this.lp.y));
+      strength = THREE.MathUtils.clamp(1 - (edge - 0.75) / 0.6, 0, 1) * THREE.MathUtils.clamp((facing - 0.05) / 0.25, 0, 1);
+    }
+    this.post.setLight!(this.luv, strength);
   }
 
   /** Lower the render resolution on slow devices so movement stays smooth. */

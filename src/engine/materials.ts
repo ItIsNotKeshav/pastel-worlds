@@ -80,6 +80,16 @@ export interface SilhouetteOpts {
   trans?: THREE.ColorRepresentation;
   /** two-tone cel shading: colour in shadow */
   shade?: THREE.ColorRepresentation;
+  /** third cel tone for surfaces facing the light */
+  hi?: THREE.ColorRepresentation;
+  /** use the map's red channel as painted shading, scaled between these */
+  mapShade?: [number, number];
+  /** horizontal bark rings along the tube length (palm trunks) */
+  rings?: number;
+  /** vertical bark fissures (old trees) */
+  bark?: boolean;
+  /** colour at the top of a card (uv.y = 1), for grass blades */
+  tip?: THREE.ColorRepresentation;
 }
 
 export function silhouette(kit: Kit, o: SilhouetteOpts) {
@@ -98,6 +108,10 @@ export function silhouette(kit: Kit, o: SilhouetteOpts) {
     uRimPow: { value: o.rimPower ?? 2.5 },
     uTransCol: { value: new THREE.Color(o.trans ?? 0) },
     uShade: { value: new THREE.Color(o.shade ?? 0) },
+    uHi: { value: new THREE.Color(o.hi ?? 0) },
+    uMapShade: { value: new THREE.Vector2(...(o.mapShade ?? [1, 1])) },
+    uRings: { value: o.rings ?? 0 },
+    uTip: { value: new THREE.Color(o.tip ?? 0) },
   };
   const defines: Record<string, string> = {};
   if (o.map) defines.USE_ALPHA_TEX = '';
@@ -105,6 +119,11 @@ export function silhouette(kit: Kit, o: SilhouetteOpts) {
   if (o.rim !== undefined) defines.USE_RIM = '';
   if (o.trans !== undefined) defines.USE_TRANS = '';
   if (o.shade !== undefined) defines.USE_TOON = '';
+  if (o.hi !== undefined) defines.USE_HI = '';
+  if (o.mapShade) defines.USE_MAP_SHADE = '';
+  if (o.rings) defines.USE_RINGS = '';
+  if (o.bark) defines.USE_BARK = '';
+  if (o.tip !== undefined) defines.USE_TIP = '';
   return new THREE.ShaderMaterial({
     uniforms,
     defines,
@@ -151,19 +170,40 @@ export function silhouette(kit: Kit, o: SilhouetteOpts) {
     fragmentShader: header(kit) + /* glsl */ `
       uniform vec3 uColor; uniform sampler2D uMap; uniform float uAlphaTest; uniform float uFogMax; uniform float uGrain;
       uniform vec3 uLightDir; uniform vec3 uRimCol; uniform float uRimPow; uniform vec3 uTransCol; uniform vec3 uShade;
+      uniform vec3 uHi; uniform vec2 uMapShade; uniform float uRings; uniform vec3 uTip;
       varying vec3 vWP; varying vec2 vUv; varying vec3 vN; varying vec3 vICol;
       void main(){
+        float paint = 1.0;
         #ifdef USE_ALPHA_TEX
-          float a = texture2D(uMap, vUv).a;
-          if (a < uAlphaTest) discard;
+          vec4 tx = texture2D(uMap, vUv);
+          if (tx.a < uAlphaTest) discard;
+          #ifdef USE_MAP_SHADE
+            paint = mix(uMapShade.x, uMapShade.y, tx.r);
+          #endif
         #endif
         vec3 v = normalize(vWP - cameraPosition);
         vec3 n = normalize(vN);
         if (dot(n, v) > 0.0) n = -n; // two-sided
-        vec3 col = uColor * vICol;
+        vec3 base = uColor;
+        #ifdef USE_TIP
+          base = mix(uColor, uTip, smoothstep(0.0, 1.0, vUv.y));
+        #endif
+        vec3 col = base * vICol;
         #ifdef USE_TOON
           float ndl = dot(n, uLightDir);
-          col = mix(uShade * vICol, col, smoothstep(-0.05, 0.25, ndl));
+          col = mix(uShade * vICol, col, smoothstep(-0.05, 0.22, ndl));
+          #ifdef USE_HI
+            col = mix(col, uHi * vICol, smoothstep(0.5, 0.68, ndl));
+          #endif
+        #endif
+        col *= paint;
+        #ifdef USE_RINGS
+          float ring = abs(fract(vUv.x * uRings) - 0.5) * 2.0;
+          col *= 0.84 + 0.2 * smoothstep(0.15, 0.6, ring);
+        #endif
+        #ifdef USE_BARK
+          float fis = vnoise(vec2(vUv.y * 26.0, vUv.x * 3.0)) * 0.65 + vnoise(vec2(vUv.y * 60.0, vUv.x * 9.0)) * 0.35;
+          col *= 0.62 + 0.55 * smoothstep(0.2, 0.75, fis);
         #endif
         col += (vnoise(vWP.xy * 7.0 + vWP.z * 3.0) - 0.5) * uGrain;
         #ifdef USE_RIM
@@ -171,7 +211,7 @@ export function silhouette(kit: Kit, o: SilhouetteOpts) {
           col += uRimCol * edge * (0.25 + 0.75 * max(dot(n, uLightDir), 0.0));
         #endif
         #ifdef USE_TRANS
-          col += uTransCol * pow(max(dot(v, uLightDir), 0.0), 5.0);
+          col += uTransCol * pow(max(dot(v, uLightDir), 0.0), 8.0);
         #endif
         col = applyFog(col, vWP, uFogMax);
         gl_FragColor = vec4(col, 1.0);
@@ -421,4 +461,132 @@ export function drift(kit: Kit, o: DriftOpts) {
   const pts = new THREE.Points(g, mat);
   pts.frustumCulled = false;
   return pts;
+}
+
+/* ---------------------------------------------------------------- outline */
+
+/** Inverted-hull outline: draw back faces pushed out along their normals. */
+export function outlineMaterial(color: THREE.ColorRepresentation = '#07050a', thickness = 0.014) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uColor: { value: new THREE.Color(color) }, uThick: { value: thickness } },
+    side: THREE.BackSide,
+    vertexShader: /* glsl */ `
+      uniform float uThick;
+      void main(){
+        vec3 p = position + normalize(normal) * uThick;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }`,
+    fragmentShader: /* glsl */ `uniform vec3 uColor; void main(){ gl_FragColor = vec4(uColor, 1.0); }`,
+  });
+}
+
+/** Give every mesh under `root` an outline hull. */
+export function addOutlines(root: THREE.Object3D, mat: THREE.Material) {
+  const meshes: THREE.Mesh[] = [];
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.isMesh && m.material !== mat) meshes.push(m);
+  });
+  for (const m of meshes) {
+    const hull = new THREE.Mesh(m.geometry, mat);
+    hull.renderOrder = -1;
+    m.add(hull);
+  }
+}
+
+/* ----------------------------------------------------------------- clouds */
+
+export interface CloudItem {
+  pos: THREE.Vector3;
+  w: number;
+  h: number;
+  cell: number;
+  flip?: boolean;
+  /** 0 = lit from the front, 1 = backlit (between you and the light) */
+  back?: number;
+  opacity?: number;
+}
+
+export interface CloudPalette {
+  lit: THREE.ColorRepresentation;
+  shade: THREE.ColorRepresentation;
+  rim: THREE.ColorRepresentation;
+  bottom: THREE.ColorRepresentation;
+  backBody: THREE.ColorRepresentation;
+  backRim: THREE.ColorRepresentation;
+}
+
+/** Painted cumulus billboards from the cloud atlas, one draw call. */
+export function cloudLayer(kit: Kit, atlas: THREE.Texture, items: CloudItem[], pal: CloudPalette, fogMax = 0) {
+  const base = new THREE.PlaneGeometry(1, 1);
+  base.translate(0, 0.5, 0);
+  const g = new THREE.InstancedBufferGeometry();
+  g.index = base.index;
+  g.setAttribute('position', base.attributes.position);
+  g.setAttribute('uv', base.attributes.uv);
+  const pos: number[] = [], size: number[] = [], cell: number[] = [], misc: number[] = [];
+  for (const it of items) {
+    pos.push(it.pos.x, it.pos.y, it.pos.z);
+    size.push(it.w, it.h);
+    cell.push((it.cell % 2) * 0.5, Math.floor(it.cell / 2) === 0 ? 0.5 : 0.0);
+    misc.push(it.flip ? 1 : 0, it.back ?? 0, it.opacity ?? 1);
+  }
+  g.setAttribute('aPos', new THREE.InstancedBufferAttribute(new Float32Array(pos), 3));
+  g.setAttribute('aSize', new THREE.InstancedBufferAttribute(new Float32Array(size), 2));
+  g.setAttribute('aCell', new THREE.InstancedBufferAttribute(new Float32Array(cell), 2));
+  g.setAttribute('aMisc', new THREE.InstancedBufferAttribute(new Float32Array(misc), 3));
+  g.instanceCount = items.length;
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      ...kit.uniforms,
+      uTex: { value: atlas },
+      uLit: { value: new THREE.Color(pal.lit) },
+      uShadeC: { value: new THREE.Color(pal.shade) },
+      uRim: { value: new THREE.Color(pal.rim) },
+      uBottom: { value: new THREE.Color(pal.bottom) },
+      uBackBody: { value: new THREE.Color(pal.backBody) },
+      uBackRim: { value: new THREE.Color(pal.backRim) },
+      uCloudFog: { value: fogMax },
+    },
+    transparent: true,
+    depthWrite: false,
+    premultipliedAlpha: true,
+    vertexShader: /* glsl */ `
+      attribute vec3 aPos; attribute vec2 aSize; attribute vec2 aCell; attribute vec3 aMisc;
+      varying vec2 vUv; varying vec3 vMisc; varying vec3 vWP; varying float vLocal;
+      void main(){
+        vLocal = uv.y;
+        vec3 c = (modelMatrix * vec4(aPos, 1.0)).xyz;
+        vec3 toCam = cameraPosition - c;
+        toCam.y = 0.0;
+        vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), normalize(toCam + vec3(1e-4, 0.0, 0.0))));
+        vec3 wp = c + right * position.x * aSize.x + vec3(0.0, 1.0, 0.0) * position.y * aSize.y;
+        float u = aMisc.x > 0.5 ? 1.0 - uv.x : uv.x;
+        vUv = aCell + vec2(u, uv.y) * 0.5;
+        vMisc = aMisc;
+        vWP = wp;
+        gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+      }`,
+    fragmentShader: header(kit) + /* glsl */ `
+      uniform sampler2D uTex; uniform vec3 uLit; uniform vec3 uShadeC; uniform vec3 uRim; uniform vec3 uBottom;
+      uniform vec3 uBackBody; uniform vec3 uBackRim; uniform float uCloudFog;
+      varying vec2 vUv; varying vec3 vMisc; varying vec3 vWP; varying float vLocal;
+      void main(){
+        vec4 t = texture2D(uTex, vUv);
+        if (t.a < 0.004) discard;
+        vec3 d = t.rgb / max(t.a, 0.004);
+        float bottom = smoothstep(0.42, 0.12, vLocal);
+        vec3 front = mix(uShadeC, uLit, d.r) + uRim * d.g * 0.6 + uRim * d.b * 0.12;
+        vec3 back = uBackBody * (0.82 + 0.18 * d.r) + uBackRim * (d.b * 0.95 + d.g * 0.55);
+        vec3 col = mix(front, back, vMisc.y);
+        col = mix(col, uBottom, bottom * 0.5 * (1.0 - vMisc.y * 0.5));
+        if (uCloudFog > 0.0) col = applyFog(col, vWP, uCloudFog);
+        float a = t.a * vMisc.z;
+        gl_FragColor = vec4(col * a, a);
+      }`,
+  });
+  const mesh = new THREE.Mesh(g, mat);
+  mesh.frustumCulled = false;
+  mesh.renderOrder = -400;
+  return mesh;
 }

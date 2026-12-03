@@ -171,8 +171,17 @@ export function palm(rand: Rand, o: PalmOpts) {
     g.translate(top.x, top.y, top.z);
     fronds.push(g);
   }
-  void tan;
-  return { trunk, fronds: merge(fronds), top, curve };
+  // a cluster of coconuts tucked under the crown
+  const nuts: THREE.BufferGeometry[] = [];
+  const nutCount = o.height > 3 ? 3 + Math.floor(rand() * 3) : 0;
+  for (let i = 0; i < nutCount; i++) {
+    const a = (i / nutCount) * Math.PI * 2 + rand();
+    const g = new THREE.SphereGeometry(0.13 + rand() * 0.04, 8, 6);
+    g.scale(1, 1.15, 1);
+    g.translate(top.x - tan.x * 0.25 + Math.cos(a) * 0.2, top.y - 0.28 - rand() * 0.12, top.z + Math.sin(a) * 0.2);
+    nuts.push(g);
+  }
+  return { trunk, fronds: merge(fronds), top, curve, nuts: nuts.length ? merge(nuts) : null };
 }
 
 /* ------------------------------------------------------------- terrain */

@@ -13,26 +13,76 @@ function jitter(g: THREE.BufferGeometry, rand: Rand, amt: number) {
   return g;
 }
 
-/** Snow-laden conifer: returns foliage (with trunk) and snow caps as separate geometries. */
+/** Cone whose bottom rim is cut into drooping spikes, like a fir branch skirt. */
+function skirt(rand: Rand, r: number, h: number, spikes: number, droop: number) {
+  const g = new THREE.ConeGeometry(r, h, spikes * 2, 3, true);
+  const p = g.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const rr = Math.hypot(x, z);
+    if (rr < 1e-4) continue;
+    const a = Math.atan2(z, x);
+    const k = Math.round(((a + Math.PI) / (Math.PI * 2)) * spikes * 2);
+    const tip = k % 2 === 0;
+    const lowness = (h / 2 - y) / h; // 0 at apex, 1 at rim
+    const scale = tip ? 1 + 0.08 * lowness : 1 - 0.22 * lowness * lowness;
+    const dy = tip ? -droop * lowness * lowness : droop * 0.3 * lowness * lowness;
+    p.setXYZ(i, x * scale + (rand() - 0.5) * r * 0.04, y + dy, z * scale + (rand() - 0.5) * r * 0.04);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Snow-laden fir: returns foliage (with trunk) and snow caps as separate geometries. */
 export function pine(rand: Rand, height = 6, radius = 1.7, tiers = 4) {
   const foliage: THREE.BufferGeometry[] = [];
   const snow: THREE.BufferGeometry[] = [];
-  const trunk = new THREE.CylinderGeometry(0.1, 0.16, height * 0.3, 6);
+  const trunk = new THREE.CylinderGeometry(0.1, 0.17, height * 0.3, 6);
   trunk.translate(0, height * 0.15, 0);
   foliage.push(trunk);
   for (let i = 0; i < tiers; i++) {
     const f = i / tiers;
-    const r = radius * (1 - f * 0.72);
-    const h = height * (0.42 - f * 0.08);
-    const y = height * 0.16 + f * height * 0.66;
-    const c = jitter(new THREE.ConeGeometry(r, h, 9, 2), rand, r * 0.12);
+    const r = radius * (1 - f * 0.7);
+    const h = height * (0.4 - f * 0.07);
+    const y = height * 0.15 + f * height * 0.68;
+    const spikes = 7 + Math.floor(rand() * 3);
+    const c = skirt(rand, r, h, spikes, h * 0.16);
+    c.rotateY(rand() * Math.PI);
     c.translate(0, y + h / 2, 0);
     foliage.push(c);
-    const s = jitter(new THREE.ConeGeometry(r * 0.8, h * 0.42, 9, 1), rand, r * 0.08);
-    s.translate(0, y + h - h * 0.2, 0);
+    const s = skirt(rand, r * 0.86, h * 0.52, spikes, h * 0.1);
+    s.translate(0, y + h - h * 0.24, 0);
     snow.push(s);
   }
   return { foliage: merge(foliage), snow: merge(snow) };
+}
+
+/**
+ * Ball of leafy cards with normals pointing out from the centre, so cel
+ * shading lights it like one soft volume. Uses the leaf-cluster texture.
+ */
+export function foliageBall(rand: Rand, radius = 0.8, cards = 22, squash = 0.8) {
+  const parts: THREE.BufferGeometry[] = [];
+  const centre = new THREE.Vector3(0, radius * squash, 0);
+  for (let i = 0; i < cards; i++) {
+    const g = new THREE.PlaneGeometry(radius * 1.15, radius * 1.15);
+    g.rotateX(rand() * Math.PI);
+    g.rotateY(rand() * Math.PI * 2);
+    const u = rand() * 2 - 1, th = rand() * Math.PI * 2, rr = Math.sqrt(rand()) * radius * 0.55;
+    const s = Math.sqrt(1 - u * u);
+    g.translate(Math.cos(th) * s * rr, centre.y + u * rr * squash, Math.sin(th) * s * rr);
+    const p = g.attributes.position as THREE.BufferAttribute;
+    const n = g.attributes.normal as THREE.BufferAttribute;
+    const v = new THREE.Vector3();
+    for (let k = 0; k < p.count; k++) {
+      v.fromBufferAttribute(p, k).sub(centre);
+      v.y /= squash;
+      v.normalize();
+      n.setXYZ(k, v.x, v.y, v.z);
+    }
+    parts.push(g);
+  }
+  return merge(parts);
 }
 
 /** Lumpy rock or boulder. */
