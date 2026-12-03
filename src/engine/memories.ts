@@ -52,6 +52,18 @@ export class Memories {
     });
   }
 
+  /** Mark pickups found in an earlier build of the world as already taken. */
+  restore(flags: boolean[]) {
+    flags.forEach((f, i) => {
+      const it = this.items[i];
+      if (!f || !it) return;
+      it.taken = true;
+      it.t = 1;
+      it.orb.visible = it.core.visible = it.beam.visible = false;
+      this.found++;
+    });
+  }
+
   get total() {
     return this.items.length;
   }

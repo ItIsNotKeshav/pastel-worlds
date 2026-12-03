@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { Input } from './input';
 import { Player } from './player';
-import { PaperPass } from './post';
+import { PaperPass, AnimePass, type Post } from './post';
+import type { Style } from './style';
 import { Ambience } from './audio';
 import { Memories } from './memories';
 import type { Interactable, Quality, World, WorldFactory } from './types';
@@ -27,7 +28,8 @@ export class Runtime {
   world!: World;
   player!: Player;
   memories!: Memories;
-  post!: PaperPass;
+  post!: Post;
+  style: Style = 'pastel';
   quality: Quality;
   isTouch: boolean;
   private dpr = 1;
@@ -85,7 +87,8 @@ export class Runtime {
     window.visualViewport?.addEventListener('resize', () => this.resize());
   }
 
-  build(factory: WorldFactory) {
+  build(factory: WorldFactory, style: Style) {
+    this.style = style;
     this.world = factory({
       scene: this.scene,
       camera: this.camera,
@@ -93,8 +96,11 @@ export class Runtime {
       quality: this.quality,
       isTouch: this.isTouch,
       audio: this.audio,
+      style,
     });
-    this.post = new PaperPass(this.renderer, this.quality === 'high' && !this.isTouch ? 4 : 0, this.world.post);
+    const samples = this.quality === 'high' && !this.isTouch ? 4 : 0;
+    this.post = style === 'anime' ? new AnimePass(this.renderer, samples, this.world.post) : new PaperPass(this.renderer, samples, this.world.post);
+    if (this.fadeIn >= 1) this.post.fade = 1;
     this.player = new Player(this.world);
     this.player.reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.memories = new Memories(this.world.memories, this.world.memoryColor);
@@ -105,6 +111,37 @@ export class Runtime {
     this.player.update(0, this.input.frame(), this.camera);
     this.syncCamera();
     this.renderer.compile(this.scene, this.camera);
+  }
+
+  /** Swap the look of the world in place, keeping where you stand and what you found. */
+  rebuild(factory: WorldFactory, style: Style) {
+    const keep = {
+      pos: this.player.pos.clone(),
+      yaw: this.player.yaw,
+      pitch: this.player.pitch,
+      found: this.memories.items.map((i) => i.taken),
+    };
+    this.player.stand();
+    this.scene.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (m.geometry) m.geometry.dispose();
+      const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
+      for (const mat of mats) {
+        for (const v of Object.values((mat as THREE.ShaderMaterial).uniforms ?? {})) {
+          if ((v as THREE.IUniform).value?.isTexture) (v as THREE.IUniform).value.dispose();
+        }
+        (mat as THREE.MeshBasicMaterial).map?.dispose();
+        mat.dispose();
+      }
+    });
+    this.scene.clear();
+    this.post.dispose();
+    this.build(factory, style);
+    this.player.pos.copy(keep.pos);
+    this.player.pos.y = this.world.surfaceAt(keep.pos.x, keep.pos.z);
+    this.player.setView(keep.yaw, keep.pitch);
+    this.memories.restore(keep.found);
+    this.ui.onCount(this.memories.found, this.memories.total);
   }
 
   start() {

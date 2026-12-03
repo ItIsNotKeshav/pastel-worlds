@@ -40,6 +40,9 @@ export function taperedTube(
 
 export function merge(geos: THREE.BufferGeometry[], keep: string[] = []) {
   const allowed = ['position', 'normal', 'uv', ...keep];
+  // mixing indexed and non-indexed geometry is not allowed: flatten if needed
+  const mixed = geos.some((g) => g.index) && geos.some((g) => !g.index);
+  if (mixed) geos = geos.map((g) => (g.index ? g.toNonIndexed() : g));
   const clean = geos.map((g) => {
     for (const k of Object.keys(g.attributes)) {
       if (!allowed.includes(k)) g.deleteAttribute(k);

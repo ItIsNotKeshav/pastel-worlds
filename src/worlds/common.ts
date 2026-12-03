@@ -9,27 +9,51 @@ const header = (kit: Kit) =>
 /* --------------------------------------------------------------- birds */
 
 /** A loose flock of flapping V silhouettes circling a point. */
-export function flock(kit: Kit, rand: Rand, n: number, center: THREE.Vector3, radius: number, color: THREE.ColorRepresentation) {
+export function flock(
+  kit: Kit,
+  rand: Rand,
+  n: number,
+  center: THREE.Vector3,
+  radius: number,
+  color: THREE.ColorRepresentation,
+  opts: { shape?: 'bird' | 'bat'; flap?: number; speed?: number; spread?: number; size?: number } = {},
+) {
   const g = new THREE.BufferGeometry();
-  // body at origin, wings out along ±x, slight sweep back (+z)
-  const span = 0.9;
-  const pos = [
-    0, 0, -0.12, -span, 0, 0.18, 0, 0, 0.1,
-    0, 0, -0.12, 0, 0, 0.1, span, 0, 0.18,
-  ];
-  const wing = [0, 1, 0, 0, 0, 1];
+  let pos: number[];
+  let wing: number[];
+  if (opts.shape === 'bat') {
+    // body plus scalloped wings fanned from the centre
+    const edge = [[-0.06, 0.08], [-0.5, 0.05], [-0.38, -0.1], [-0.27, -0.03], [-0.17, -0.12], [-0.06, -0.06]];
+    pos = [];
+    wing = [];
+    for (const s of [-1, 1]) {
+      for (let i = 0; i < edge.length - 1; i++) {
+        const a = edge[i], b = edge[i + 1];
+        pos.push(0, 0, 0, s * a[0], 0, a[1], s * b[0], 0, b[1]);
+        wing.push(0, Math.abs(a[0]) / 0.5, Math.abs(b[0]) / 0.5);
+      }
+    }
+    pos.push(0, 0, 0.12, -0.04, 0, -0.1, 0.04, 0, -0.1);
+    wing.push(0, 0, 0);
+  } else {
+    // body at origin, wings out along ±x, slight sweep back (+z)
+    const span = 0.9;
+    pos = [0, 0, -0.12, -span, 0, 0.18, 0, 0, 0.1, 0, 0, -0.12, 0, 0, 0.1, span, 0, 0.18];
+    wing = [0, 1, 0, 0, 0, 1];
+  }
+  const flapRate = opts.flap ?? 7.5;
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('aWing', new THREE.Float32BufferAttribute(wing, 1));
   const mat = new THREE.ShaderMaterial({
-    uniforms: { ...kit.uniforms, uColor: { value: new THREE.Color(color) } },
+    uniforms: { ...kit.uniforms, uColor: { value: new THREE.Color(color) }, uFlap: { value: flapRate } },
     side: THREE.DoubleSide,
     vertexShader: /* glsl */ `
-      uniform float uTime; attribute float aWing; varying vec3 vWP;
+      uniform float uTime; uniform float uFlap; attribute float aWing; varying vec3 vWP;
       void main(){
         vec3 p = position;
         vec3 o = (modelMatrix * instanceMatrix * vec4(0.0,0.0,0.0,1.0)).xyz;
         float ph = o.x * 0.7 + o.z * 0.3;
-        p.y += aWing * sin(uTime * 7.5 + ph) * 0.45;
+        p.y += aWing * sin(uTime * uFlap + ph) * 0.45;
         vec4 wp = modelMatrix * instanceMatrix * vec4(p, 1.0);
         vWP = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
@@ -42,11 +66,11 @@ export function flock(kit: Kit, rand: Rand, n: number, center: THREE.Vector3, ra
   mesh.frustumCulled = false;
   const birds = Array.from({ length: n }, () => ({
     r: radius * (0.6 + rand() * 0.5),
-    h: center.y + (rand() - 0.5) * 8,
+    h: center.y + (rand() - 0.5) * (opts.spread ?? 8),
     a: rand() * Math.PI * 2,
-    s: 0.08 + rand() * 0.05,
+    s: (opts.speed ?? 0.1) * (0.8 + rand() * 0.5) * (rand() < 0.5 && opts.shape === 'bat' ? -1 : 1),
     bob: rand() * 10,
-    size: 1.4 + rand() * 1.2,
+    size: (opts.size ?? 1.4) * (1 + rand() * 0.8),
   }));
   const o = new THREE.Object3D();
   const update = (t: number, dt: number) => {
@@ -55,7 +79,7 @@ export function flock(kit: Kit, rand: Rand, n: number, center: THREE.Vector3, ra
       const wob = Math.sin(t * 0.3 + b.bob) * 6;
       o.position.set(center.x + Math.cos(b.a) * (b.r + wob), b.h + Math.sin(t * 0.7 + b.bob) * 1.5, center.z + Math.sin(b.a) * (b.r + wob));
       // face along the circle
-      o.rotation.set(0, -b.a, Math.sin(t * 0.5 + b.bob) * 0.15);
+      o.rotation.set(0, -b.a + (b.s < 0 ? Math.PI : 0), Math.sin(t * (opts.shape === 'bat' ? 2.3 : 0.5) + b.bob) * (opts.shape === 'bat' ? 0.4 : 0.15));
       o.scale.setScalar(b.size);
       o.updateMatrix();
       mesh.setMatrixAt(i, o.matrix);

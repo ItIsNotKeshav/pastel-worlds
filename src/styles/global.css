@@ -81,12 +81,16 @@ button {
   letter-spacing: -0.01em;
 }
 
+.intro-side {
+  display: grid;
+  justify-items: end;
+}
+
 .intro p {
   margin: 0;
   max-width: 34ch;
   color: var(--dim);
   font-size: 1.0625rem;
-  justify-self: end;
 }
 
 .panels {
@@ -208,8 +212,8 @@ button {
     grid-template-columns: 1fr;
     gap: 0.75rem;
   }
-  .intro p {
-    justify-self: start;
+  .intro-side {
+    justify-items: start;
   }
   .panels {
     flex-direction: column;
@@ -657,4 +661,113 @@ body.world {
   .card p.line {
     display: none;
   }
+}
+
+/* ---------------------------------------------------------- style toggle */
+
+.seg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+}
+
+.seg.pill {
+  padding: 3px;
+}
+
+.seg button {
+  height: 100%;
+  min-height: 2rem;
+  padding: 0 0.8rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.seg button[aria-pressed='true'] {
+  background: var(--paper);
+  color: #000;
+}
+
+.seg.on-card {
+  height: 3.2rem;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.4);
+}
+
+.seg.on-card button {
+  padding: 0 1rem;
+}
+
+.curtain {
+  position: fixed;
+  inset: 0;
+  z-index: 8;
+  background: #000;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+
+.curtain.on {
+  opacity: 1;
+}
+
+@media (max-width: 700px) {
+  .back-text {
+    display: none;
+  }
+  .pill.back {
+    width: 2.6rem;
+    padding: 0;
+    justify-content: center;
+  }
+  .hud-right {
+    gap: 0.35rem;
+  }
+  .count {
+    padding: 0 0.7rem;
+  }
+  .seg.pill button {
+    padding: 0 0.55rem;
+    font-size: 0.8rem;
+  }
+}
+
+@media (max-width: 380px) {
+  #recenter {
+    display: none;
+  }
+}
+
+.style-pick {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 1rem;
+  color: var(--dim);
+  font-size: 0.95rem;
+  justify-self: end;
+}
+
+.style-pick .seg {
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-radius: 999px;
+}
+
+@media (max-width: 859px) {
+  .style-pick {
+    justify-self: start;
+  }
+}
+
+/* screenshot mode (?clean): hide the interface */
+.clean .hud-top,
+.clean .prompt,
+.clean .touch-ui {
+  display: none !important;
 }

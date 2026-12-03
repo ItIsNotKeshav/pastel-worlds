@@ -1,6 +1,7 @@
 import type * as THREE from 'three';
 import type { Kit } from './materials';
 import type { Ambience } from './audio';
+import type { Style } from './style';
 
 export type Quality = 'low' | 'high';
 
@@ -50,7 +51,7 @@ export interface World {
   memoryColor: THREE.ColorRepresentation;
   interactables: Interactable[];
   ambience: 'shore' | 'wind' | 'night';
-  post: { warp: number; grain: number; vignette: number };
+  post: { warp: number; grain: number; vignette: number; bloom?: number; threshold?: number; saturation?: number };
   /** Objects that should stay centred on the camera (sky, stars) */
   followCamera: THREE.Object3D[];
   update(t: number, dt: number, f: FrameInfo): void;
@@ -63,6 +64,7 @@ export interface BuildCtx {
   quality: Quality;
   isTouch: boolean;
   audio: Ambience;
+  style: Style;
 }
 
 export type WorldFactory = (ctx: BuildCtx) => World;

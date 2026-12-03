@@ -42,6 +42,11 @@ export class Player {
     this.seat = null;
   }
 
+  setView(yaw: number, pitch: number) {
+    this.yaw = this.yawT = yaw;
+    this.pitch = this.pitchT = pitch;
+  }
+
   sit(it: Interactable) {
     this.seat = it;
     this.seatT = 0;

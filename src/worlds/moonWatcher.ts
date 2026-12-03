@@ -4,6 +4,10 @@ import { terrain, merge, placed, gnarledTree, taperedTube } from '../engine/geo'
 import { splatAtlas, glowTexture } from '../engine/textures';
 import { rng, simplex2, fbm2, smoothstep, range } from '../engine/noise';
 import { shootingStars, circle } from './common';
+import { MOON } from '../engine/glsl';
+import { pine } from './flora';
+import { fox, hare, wanderer, type Creature } from './fauna';
+import { instanced } from '../engine/geo';
 import type { BuildCtx, Interactable, World } from '../engine/types';
 
 /*
@@ -84,9 +88,89 @@ vec3 groundColor(vec3 wp, vec3 n, vec3 v){
 }
 `;
 
+/* ------------------------------------------------------------- anime look */
+
+const SKY_ANIME = MOON + /* glsl */ `
+uniform vec3 uMoonDir; uniform float uMoonR; uniform vec3 uGlowDir;
+vec3 haze(){ return vec3(0.30, 0.44, 0.64); }
+vec3 baseSky(vec3 dir){
+  float e = asin(clamp(dir.y, -1.0, 1.0));
+  vec3 c = mix(vec3(0.12, 0.24, 0.44), vec3(0.012, 0.026, 0.08), smoothstep(-0.02, 0.95, e));
+  float md = acos(clamp(dot(dir, uMoonDir), -1.0, 1.0));
+  c += vec3(0.14, 0.28, 0.56) * exp(-md * md / 0.22) * 0.6;
+  c += vec3(0.45, 0.58, 0.85) * exp(-md * md / 0.03) * 0.3;
+  return c;
+}
+vec3 skyColor(vec3 dir){
+  vec3 c = baseSky(dir);
+  float e = asin(clamp(dir.y, -1.0, 1.0));
+  // the milky way
+  vec3 ax = normalize(vec3(0.55, 0.45, 0.7));
+  float b = dot(dir, ax);
+  float band = exp(-b * b / 0.02);
+  if (band > 0.01) {
+    float neb = fbm3(dir * 5.0);
+    float dust = smoothstep(0.45, 0.75, fbm3(dir * 11.0 + 3.0));
+    c += vec3(0.2, 0.25, 0.4) * band * (0.35 + 0.65 * neb) * (1.0 - dust * 0.65) * 0.55 * smoothstep(0.02, 0.35, e);
+  }
+  c = mix(c, haze(), (1.0 - smoothstep(0.0, 0.09, dir.y)) * 0.5);
+  vec2 uv = moonUV(dir, uMoonDir, uMoonR);
+  float r = length(uv);
+  if (r < 1.02 && dot(dir, uMoonDir) > 0.0) {
+    c = mix(c, moonSurface(uv, vec3(0.93, 0.96, 1.0)), smoothstep(1.0, 0.985, r));
+  }
+  c = mix(c, haze(), smoothstep(0.0, -0.008, dir.y));
+  return c;
+}
+vec3 fogColor(vec3 dir){ return mix(haze(), baseSky(normalize(vec3(dir.x, 0.03, dir.z))), 0.4); }
+`;
+
+const SNOW_ANIME = /* glsl */ `
+vec3 groundColor(vec3 wp, vec3 n, vec3 v){
+  float steep = 1.0 - smoothstep(0.5, 0.78, n.y);
+  vec3 L = normalize(uMoonDir + vec3(0.0, 0.35, 0.0));
+  float tone = smoothstep(-0.15, 0.55, dot(n, L));
+  float s = fbm(wp.xz * 0.12);
+  float rip = vnoise(wp.xz * vec2(0.9, 3.4)) * 0.6 + vnoise(wp.xz * vec2(2.5, 7.0)) * 0.4;
+  vec3 snow = mix(vec3(0.16, 0.25, 0.45), vec3(0.52, 0.63, 0.82), tone) * (0.88 + 0.12 * s + (rip - 0.5) * 0.12);
+  vec3 rock = mix(vec3(0.04, 0.06, 0.12), vec3(0.12, 0.17, 0.28), tone);
+  vec3 c = mix(snow, rock, steep);
+  float dist = length(wp - cameraPosition);
+  if (dist < 16.0) {
+    vec2 g = wp.xz * 2.5;
+    vec2 ci = floor(g);
+    vec2 f = fract(g) - 0.5;
+    vec2 o = vec2(hash12(ci), hash12(ci + 7.3)) - 0.5;
+    float sp = step(0.9, hash12(ci + 3.1)) * smoothstep(0.07, 0.0, length(f - o * 0.6));
+    sp *= (1.0 - smoothstep(3.0, 16.0, dist)) * (0.4 + 0.6 * sin(uTime * 2.0 + hash12(ci) * 40.0)) * (1.0 - steep);
+    c += vec3(0.8, 0.9, 1.0) * max(sp, 0.0) * 1.1;
+  }
+  return c;
+}
+`;
+
+const CLOUDS_ANIME = /* glsl */ `
+vec3 groundColor(vec3 wp, vec3 n, vec3 v){
+  float t = uTime;
+  vec2 q = wp.xz * 0.009 + vec2(t * 0.003, t * 0.001);
+  float b = fbm(q);
+  float b2 = fbm(wp.xz * 0.04 - vec2(t * 0.008, 0.0));
+  float dens = b * 0.65 + b2 * 0.35;
+  vec2 mflat = normalize(uMoonDir.xz);
+  float bl = fbm(q + mflat * 0.06);
+  float lit = clamp(0.55 + (b - bl) * 3.0, 0.0, 1.0);
+  float k = smoothstep(0.32, 0.72, dens);
+  vec3 c = mix(vec3(0.04, 0.08, 0.18), mix(vec3(0.2, 0.29, 0.48), vec3(0.5, 0.6, 0.8), lit), k);
+  float glade = pow(max(dot(normalize(vec3(v.x, 0.0, v.z)), normalize(vec3(uMoonDir.x, 0.0, uMoonDir.z))), 0.0), 14.0);
+  c += vec3(0.28, 0.34, 0.45) * glade * (0.3 + 0.7 * k);
+  return c;
+}
+`;
+
 export default function build(ctx: BuildCtx): World {
   const { scene, quality } = ctx;
   const low = quality === 'low';
+  const A = ctx.style === 'anime';
   const rand = rng(2008);
   const n1 = simplex2(31);
   const n2 = simplex2(32);
@@ -98,7 +182,8 @@ export default function build(ctx: BuildCtx): World {
   const gel = (7 * Math.PI) / 180;
   const glowDir = new THREE.Vector3(Math.sin(gaz) * Math.cos(gel), Math.sin(gel), -Math.cos(gaz) * Math.cos(gel));
   const moonR = 0.15;
-  const kit = makeKit(SKY, { uMoonDir: { value: moonDir }, uMoonR: { value: moonR }, uGlowDir: { value: glowDir } }, [70, 1100], low);
+  const kit = makeKit(A ? SKY_ANIME : SKY, { uMoonDir: { value: moonDir }, uMoonR: { value: moonR }, uGlowDir: { value: glowDir } }, A ? [60, 900] : [70, 1100], low);
+  const SNOW_G = A ? SNOW_ANIME : SNOW;
 
   /* ------------------------------------------------------- the mountaintop */
   const BEAM_Z = -12.5;
@@ -127,10 +212,10 @@ export default function build(ctx: BuildCtx): World {
     return top(x, z) * (1 - drop) - drop * 46 + drop * (1 - drop) * n1(x * 0.4, z * 0.4) * 3;
   };
 
-  const ground = new THREE.Mesh(terrain(heightAt, 190, low ? 130 : 170, -20, 35), groundMaterial(kit, SNOW, 0.9));
+  const ground = new THREE.Mesh(terrain(heightAt, 190, low ? 130 : 170, -20, 35), groundMaterial(kit, SNOW_G, 0.9));
   scene.add(ground);
 
-  const clouds = new THREE.Mesh(new THREE.PlaneGeometry(3400, 3400).rotateX(-Math.PI / 2), groundMaterial(kit, CLOUDS, 1));
+  const clouds = new THREE.Mesh(new THREE.PlaneGeometry(3400, 3400).rotateX(-Math.PI / 2), groundMaterial(kit, A ? CLOUDS_ANIME : CLOUDS, 1));
   clouds.position.y = -38;
   scene.add(clouds);
 
@@ -138,21 +223,21 @@ export default function build(ctx: BuildCtx): World {
   scene.add(sky);
 
   const atlas = splatAtlas();
-  const starPts = stars(kit, {
-    count: low ? 1800 : 3400,
-    rand,
-    size: [3.4, 19],
-    atlas,
-    bigShare: 0.1,
-    accept: (d) => Math.acos(Math.min(1, d.dot(moonDir))) > moonR * 1.08,
-  });
+  const starPts = stars(
+    kit,
+    A
+      ? { count: low ? 500 : 900, rand, size: [2.2, 6.5], atlas, look: 'dot', bigShare: 0.08, minY: 0.06, color: '#eef4ff', accept: (d) => Math.acos(Math.min(1, d.dot(moonDir))) > moonR * 2.2 }
+      : { count: low ? 1100 : 2100, rand, size: [3.4, 19], atlas, bigShare: 0.1, accept: (d) => Math.acos(Math.min(1, d.dot(moonDir))) > moonR * 1.08 },
+  );
   scene.add(starPts);
 
   const meteors = shootingStars(kit, rand, 10, (d) => Math.acos(Math.min(1, d.dot(moonDir))) > moonR * 1.4);
   scene.add(meteors.group);
 
   /* ------------------------------------------------------------- the beam */
-  const ink = silhouette(kit, { color: '#07070c', fogMax: 0.6, grain: 0.05 });
+  const ink = A
+    ? silhouette(kit, { color: '#0c1220', shade: '#05080f', light: moonDir, rim: '#4f78b8', rimPower: 2.4, fogMax: 0.6, grain: 0.02 })
+    : silhouette(kit, { color: '#07070c', fogMax: 0.6, grain: 0.05 });
   const beamTop = 0.45 + 0.18;
   const beam = new THREE.Mesh(new THREE.BoxGeometry(BEAM_X1 - BEAM_X0, 0.18, 0.26), ink);
   beam.position.set((BEAM_X0 + BEAM_X1) / 2, 0.45 + 0.09, BEAM_Z);
@@ -248,7 +333,7 @@ export default function build(ctx: BuildCtx): World {
     rockGeos.push(pl);
     colliders.push(circle(x, z, s * 1.05));
   }
-  if (rockGeos.length) scene.add(new THREE.Mesh(merge(rockGeos), groundMaterial(kit, SNOW, 0.9)));
+  if (rockGeos.length) scene.add(new THREE.Mesh(merge(rockGeos), groundMaterial(kit, SNOW_G, 0.9)));
 
   const treeGeos: THREE.BufferGeometry[] = [];
   for (let i = 0; i < 7; i++) {
@@ -259,7 +344,7 @@ export default function build(ctx: BuildCtx): World {
     treeGeos.push(pl);
     colliders.push(circle(x, z, 0.35));
   }
-  if (treeGeos.length) scene.add(new THREE.Mesh(merge(treeGeos, ['aOrigin']), silhouette(kit, { color: '#07070c', fogMax: 0.6, merged: true, sway: 0.04, swayHeight: 5 })));
+  if (treeGeos.length) scene.add(new THREE.Mesh(merge(treeGeos, ['aOrigin']), silhouette(kit, A ? { color: '#0c1220', light: moonDir, rim: '#4f78b8', fogMax: 0.6, merged: true, sway: 0.04, swayHeight: 5 } : { color: '#07070c', fogMax: 0.6, merged: true, sway: 0.04, swayHeight: 5 })));
 
   /* -------------------------------------------------- spires in the clouds */
   const spireGeos: THREE.BufferGeometry[] = [];
@@ -281,7 +366,62 @@ export default function build(ctx: BuildCtx): World {
     g.translate(x, -38 - 60 + (h + 60) / 2, z);
     spireGeos.push(g);
   }
-  scene.add(new THREE.Mesh(merge(spireGeos), silhouette(kit, { color: '#0b1730', fogMax: 0.88, grain: 0.03 })));
+  scene.add(new THREE.Mesh(merge(spireGeos), silhouette(kit, A ? { color: '#0a1428', light: moonDir, rim: '#3a5c94', rimPower: 2, fogMax: 0.85, grain: 0.0 } : { color: '#0b1730', fogMax: 0.88, grain: 0.03 })));
+
+  /* ---------------------------------------------------------------- pines */
+  const pineVariants = [0, 1, 2].map((i) => pine(rand, 5.5 + i * 1.6, 1.5 + i * 0.35, 4 + (i % 2)));
+  const pineFol = A
+    ? silhouette(kit, { color: '#163638', shade: '#06131a', light: moonDir, rim: '#5a86c0', rimPower: 2.2, fogMax: 0.75, sway: 0.05, swayHeight: 8 })
+    : silhouette(kit, { color: '#0a1226', fogMax: 0.7, sway: 0.05, swayHeight: 8 });
+  const pineSnow = A
+    ? silhouette(kit, { color: '#b4c6e2', shade: '#4a6290', light: moonDir, fogMax: 0.75, sway: 0.05, swayHeight: 8, grain: 0.02 })
+    : silhouette(kit, { color: '#c9def0', fogMax: 0.7, sway: 0.05, swayHeight: 8, grain: 0.06 });
+  const pineSpots: { x: number; y: number; z: number; ry: number; s: number }[][] = [[], [], []];
+  let placedPines = 0;
+  for (let i = 0; i < 400 && placedPines < (low ? 26 : 46); i++) {
+    const x = range(rand, -92, 52), z = range(rand, -24, 108);
+    if (!inside(x, z, 5)) continue;
+    if (Math.hypot(x - spawn.x, z - spawn.z) < 9) continue;
+    if (z < 6 && x > -30) continue; // keep the view to the beam open
+    if (Math.hypot(x + 8, z - 2) < 7) continue; // the fence path
+    if (colliders.some((c) => Math.hypot(c.x - x, c.z - z) < c.r + 2.5)) continue;
+    const vi = Math.floor(rand() * 3);
+    const sc = 0.75 + rand() * 0.6;
+    pineSpots[vi].push({ x, y: heightAt(x, z) - 0.3, z, ry: rand() * 6.28, s: sc });
+    colliders.push(circle(x, z, 0.5 * sc));
+    placedPines++;
+  }
+  pineVariants.forEach((v, i) => {
+    if (!pineSpots[i].length) return;
+    scene.add(instanced(v.foliage, pineFol, pineSpots[i]));
+    scene.add(instanced(v.snow, pineSnow, pineSpots[i]));
+  });
+
+  /* ---------------------------------------------------------------- fauna */
+  const critters: Creature[] = [];
+  const foxMats = A
+    ? {
+        body: silhouette(kit, { color: '#d06a2a', shade: '#5a2614', light: moonDir, rim: '#9ac0ff', rimPower: 2.5, fogMax: 0.7 }),
+        accent: silhouette(kit, { color: '#eef2f8', shade: '#7a8cb0', light: moonDir, fogMax: 0.7 }),
+        eye: silhouette(kit, { color: '#05060a', fogMax: 0.7 }),
+      }
+    : { body: silhouette(kit, { color: '#07070c', fogMax: 0.6 }) };
+  const walkOk = (x: number, z: number) => inside(x, z, 2.5);
+  const foxC = wanderer(fox(foxMats), { home: { x: -4, z: 22, r: 26 }, speed: 1.1, flee: 5.5, fleeSpeed: 4.2, surfaceAt: heightAt, ok: walkOk, idle: [2, 7], rand, cull: 75 });
+  scene.add(foxC.root);
+  critters.push(foxC);
+  const hareMats = A
+    ? {
+        body: silhouette(kit, { color: '#9aa6be', shade: '#46526e', light: moonDir, rim: '#9ac0ff', fogMax: 0.7 }),
+        accent: silhouette(kit, { color: '#f4f7fc', shade: '#8494b4', light: moonDir, fogMax: 0.7 }),
+        eye: silhouette(kit, { color: '#05060a', fogMax: 0.7 }),
+      }
+    : { body: silhouette(kit, { color: '#07070c', fogMax: 0.6 }) };
+  for (let i = 0; i < (low ? 2 : 4); i++) {
+    const h = wanderer(hare(hareMats, 1.1), { home: { x: -38 + i * 9, z: 30 + (i % 2) * 18, r: 20 }, speed: 1.4, flee: 4.5, fleeSpeed: 4.5, hop: 0.22, surfaceAt: heightAt, ok: walkOk, idle: [1, 5], rand, cull: 60 });
+    scene.add(h.root);
+    critters.push(h);
+  }
 
   /* ---------------------------------------------------------------- snow */
   const snow = drift(kit, {
@@ -343,11 +483,12 @@ export default function build(ctx: BuildCtx): World {
     memoryColor: '#cfe6ff',
     interactables: [sitBeside],
     ambience: 'wind',
-    post: { warp: 2.0, grain: 0.85, vignette: 0.3 },
+    post: A ? { warp: 0, grain: 0, vignette: 0.32, bloom: 0.9, threshold: 0.72, saturation: 1.08 } : { warp: 2.0, grain: 0.85, vignette: 0.3 },
     followCamera: [sky, starPts],
     update(t, dt, f) {
       (snow.material as THREE.ShaderMaterial).uniforms.uCenter.value.copy(f.camera.position);
       meteors.update(dt, f.camera);
+      for (const c of critters) c.update(t, dt, f.playerPos);
       nextMeteor -= dt;
       if (nextMeteor <= 0) {
         meteors.spawn();

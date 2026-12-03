@@ -32,6 +32,7 @@ export class Input {
   mouseSens = 0.0022;
   touchSens = 0.0058;
   onMute?: () => void;
+  onStyle?: () => void;
   onEscape?: () => void;
 
   constructor(
@@ -92,6 +93,7 @@ export class Input {
     if (c === 'KeyE' || c === 'Enter' || c === 'KeyF') this.interactQ = true;
     if (c === 'KeyR') this.recenterQ = true;
     if (c === 'KeyM') this.onMute?.();
+    if (c === 'KeyT') this.onStyle?.();
   };
 
   private keyup = (e: KeyboardEvent) => {

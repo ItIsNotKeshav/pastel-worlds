@@ -1,28 +1,31 @@
 import * as THREE from 'three';
-import { makeKit, skyDome, silhouette, groundMaterial, waterMaterial } from '../engine/materials';
-import { palm, terrain, merge, placed, instanced, scatter } from '../engine/geo';
-import { frondTexture, grassTexture } from '../engine/textures';
+import { makeKit, skyDome, silhouette, groundMaterial, waterMaterial, stars } from '../engine/materials';
+import { palm, terrain, merge, placed, instanced, scatter, taperedTube } from '../engine/geo';
+import { frondTexture, grassTexture, splatAtlas } from '../engine/textures';
 import { rng, simplex2, fbm2, smoothstep, range } from '../engine/noise';
 import { flock, circle } from './common';
+import { bush, rock } from './flora';
+import { crab, dolphins, wanderer, type Creature } from './fauna';
 import type { BuildCtx, Interactable, World } from '../engine/types';
 
 /*
- * Palm Dusk: black palms against a pastel sky that runs from royal blue down
- * through teal, yellow and orange to crimson at the horizon. Spawn reproduces
- * the drawing's view; the sea and a rope swing lie to the east.
+ * Palm Dusk: palms against a sky that runs from royal blue down to crimson.
+ * Spawn reproduces the drawing's view; the sea, a rope swing, crabs and
+ * dolphins lie to the east. Two looks: pastel (the drawing) and anime.
  */
 
-const SKY = /* glsl */ `
+/* ------------------------------------------------------------ pastel look */
+
+const SKY_PASTEL = /* glsl */ `
 uniform vec3 uSunDir;
 vec3 band(float e){
-  // stops sampled from the drawing, saturated a touch to read like fresh pastel
-  vec3 c0 = vec3(0.80, 0.20, 0.30);  // crimson at the horizon
-  vec3 c1 = vec3(0.89, 0.33, 0.22);  // red-orange
-  vec3 c2 = vec3(0.95, 0.53, 0.17);  // orange
-  vec3 c3 = vec3(0.97, 0.77, 0.24);  // yellow
-  vec3 c4 = vec3(0.33, 0.62, 0.56);  // teal
-  vec3 c5 = vec3(0.16, 0.45, 0.74);  // sky blue
-  vec3 c6 = vec3(0.12, 0.27, 0.60);  // royal blue
+  vec3 c0 = vec3(0.80, 0.20, 0.30);
+  vec3 c1 = vec3(0.89, 0.33, 0.22);
+  vec3 c2 = vec3(0.95, 0.53, 0.17);
+  vec3 c3 = vec3(0.97, 0.77, 0.24);
+  vec3 c4 = vec3(0.33, 0.62, 0.56);
+  vec3 c5 = vec3(0.16, 0.45, 0.74);
+  vec3 c6 = vec3(0.12, 0.27, 0.60);
   vec3 c = c0;
   c = mix(c, c1, smoothstep(0.00, 0.10, e));
   c = mix(c, c2, smoothstep(0.08, 0.20, e));
@@ -34,20 +37,17 @@ vec3 band(float e){
 }
 vec3 skyColor(vec3 dir){
   float e = asin(clamp(dir.y, -1.0, 1.0));
-  // horizontal pastel strokes: blotchy boundaries and uneven pressure
   float n = fbm3(dir * vec3(5.0, 46.0, 5.0));
   float n2 = vnoise3(dir * vec3(30.0, 160.0, 30.0));
   float eb = max(e, 0.0) + (n - 0.5) * 0.07;
   vec3 c = band(eb);
   c *= 0.9 + 0.18 * n + (n2 - 0.5) * 0.08;
-  // the warmest light sits where the sun went down
   float s = max(dot(dir, uSunDir), 0.0);
   c += vec3(1.0, 0.55, 0.25) * pow(s, 10.0) * 0.22 * (1.0 - smoothstep(0.0, 0.35, e));
   float disc = smoothstep(0.9988, 0.9993, s);
   c = mix(c, vec3(1.0, 0.86, 0.5), disc);
   c += vec3(1.0, 0.7, 0.35) * pow(s, 300.0) * 0.5;
-  // below the horizon: dark land
-  c = mix(c, c0Dark(), smoothstep(0.0, -0.012, dir.y));
+  c = mix(c, vec3(0.05, 0.035, 0.05), smoothstep(0.0, -0.012, dir.y));
   return c;
 }
 vec3 fogColor(vec3 dir){
@@ -55,41 +55,120 @@ vec3 fogColor(vec3 dir){
   return band(e * 0.6 + 0.01);
 }
 `;
-const SKY_FULL = /* glsl */ `vec3 c0Dark(){ return vec3(0.05, 0.035, 0.05); }\n` + SKY;
 
-const GROUND = /* glsl */ `
+const GROUND_PASTEL = /* glsl */ `
 vec3 groundColor(vec3 wp, vec3 n, vec3 v){
   float s = fbm(wp.xz * vec2(0.5, 2.6));
   float s2 = vnoise(wp.xz * vec2(4.0, 0.7));
   vec3 base = vec3(0.045, 0.034, 0.05) + (s - 0.5) * 0.035 + (s2 - 0.5) * 0.015;
-  // dunes facing the sunset catch a warm rim
   vec3 sunFlat = normalize(vec3(uSunDir.x, 0.35, uSunDir.z));
   float rim = pow(max(dot(n, sunFlat), 0.0), 3.0);
   base += vec3(0.22, 0.08, 0.06) * rim * 0.22;
-  // wet sand near the waterline mirrors the sky
   float wet = 1.0 - smoothstep(-0.05, 0.24, wp.y);
-  vec3 r = reflect(v, vec3(0.0, 1.0, 0.0));
-  float fres = pow(1.0 - max(-v.y, 0.0), 4.0);
-  base = mix(base, skyColor(vec3(r.x, abs(r.y), r.z)) * 0.55, wet * (0.25 + 0.6 * fres));
+  if (wet > 0.001) {
+    vec3 r = reflect(v, vec3(0.0, 1.0, 0.0));
+    float fres = pow(1.0 - max(-v.y, 0.0), 4.0);
+    base = mix(base, skyColor(vec3(r.x, abs(r.y), r.z)) * 0.55, wet * (0.25 + 0.6 * fres));
+  }
   return base;
+}
+`;
+
+/* ------------------------------------------------------------- anime look */
+
+const SKY_ANIME = /* glsl */ `
+uniform vec3 uSunDir;
+uniform sampler2D uCoast;
+float coastX(float z){ return texture2D(uCoast, vec2((z + 400.0) / 800.0, 0.5)).r * 25.0 + 25.0; }
+vec3 baseSky(vec3 dir){
+  float e = asin(clamp(dir.y, -1.0, 1.0));
+  vec3 hdir = normalize(vec3(dir.x, 0.0001, dir.z));
+  vec3 sflat = normalize(vec3(uSunDir.x, 0.0, uSunDir.z));
+  float toward = max(dot(hdir, sflat), 0.0);
+  vec3 zen = vec3(0.06, 0.12, 0.29);
+  vec3 mid = vec3(0.17, 0.32, 0.58);
+  vec3 hz = mix(vec3(0.86, 0.46, 0.45), vec3(1.0, 0.55, 0.2), pow(toward, 2.0));
+  vec3 c = mix(hz, mid, smoothstep(0.0, 0.34, e));
+  c = mix(c, zen, smoothstep(0.3, 1.25, e));
+  c = mix(c, vec3(1.0, 0.8, 0.42), (1.0 - smoothstep(0.0, 0.13, e)) * pow(toward, 6.0) * 0.65);
+  float s = max(dot(dir, uSunDir), 0.0);
+  c += vec3(1.0, 0.55, 0.22) * pow(s, 24.0) * 0.32 + vec3(1.0, 0.85, 0.6) * pow(s, 600.0) * 0.45;
+  c = mix(c, vec3(1.0, 0.96, 0.8), smoothstep(0.99955, 0.9997, s));
+  return c;
+}
+vec3 skyColor(vec3 dir){
+  vec3 c = baseSky(dir);
+  if (dir.y > 0.015) {
+    vec2 uv = dir.xz / dir.y * 0.8 + vec2(uTime * 0.003, 0.0);
+    float m = smoothstep(0.02, 0.1, dir.y) * (1.0 - smoothstep(0.3, 0.75, dir.y));
+    float d = smoothstep(0.5, 0.78, fbm(uv * vec2(0.75, 1.35))) * m;
+    if (d > 0.002) {
+      vec2 toSun = normalize(uSunDir.xz) * 0.22;
+      float d2 = smoothstep(0.5, 0.78, fbm((uv + toSun) * vec2(0.75, 1.35)));
+      float lit = clamp(0.5 + (d / max(m, 0.01) - d2) * 1.4, 0.0, 1.0);
+      float s = max(dot(dir, uSunDir), 0.0);
+      vec3 dark = mix(vec3(0.24, 0.17, 0.3), vec3(0.42, 0.22, 0.28), pow(s, 3.0));
+      vec3 edge = mix(vec3(0.98, 0.5, 0.4), vec3(1.0, 0.8, 0.45), pow(s, 5.0));
+      c = mix(c, mix(dark, edge, lit * lit), d * 0.92);
+    }
+  }
+  c = mix(c, vec3(0.05, 0.035, 0.05), smoothstep(0.0, -0.01, dir.y));
+  return c;
+}
+vec3 fogColor(vec3 dir){ return baseSky(normalize(vec3(dir.x, 0.02, dir.z))); }
+`;
+
+const GROUND_ANIME = /* glsl */ `
+vec3 groundColor(vec3 wp, vec3 n, vec3 v){
+  float dd = wp.x - coastX(wp.z) + 1.6;  // 0 at the waterline, negative on land
+  float s = fbm(wp.xz * 0.3);
+  vec3 grass = vec3(0.05, 0.065, 0.04) + (s - 0.5) * 0.035;
+  vec3 sand = vec3(0.38, 0.23, 0.17) + (vnoise(wp.xz * 3.0) - 0.5) * 0.035;
+  float beach = smoothstep(-22.0, -12.0, dd);
+  vec3 c = mix(grass, sand, beach);
+  vec3 L = normalize(vec3(uSunDir.x, 0.3, uSunDir.z));
+  float ndl = dot(n, L);
+  c *= 0.55 + 0.6 * clamp(ndl * 0.5 + 0.5, 0.0, 1.0);
+  c += vec3(0.3, 0.12, 0.05) * pow(max(ndl, 0.0), 3.0) * 0.35 * beach;
+  float wet = smoothstep(-3.5, -0.3, dd);
+  if (wet > 0.001) {
+    vec3 r = reflect(v, vec3(0.0, 1.0, 0.0));
+    r.y = abs(r.y);
+    c = mix(c, baseSky(r) * 0.62 + c * 0.2, wet * 0.75);
+  }
+  float sw = -1.2 + sin(uTime * 0.55) * 1.1;
+  float foam = smoothstep(0.35, 0.0, abs(dd - sw) + (vnoise(wp.xz * vec2(0.6, 2.5) + uTime * 0.2) - 0.5) * 0.5);
+  c = mix(c, vec3(1.0, 0.9, 0.82), foam * 0.85 * step(dd, 0.3));
+  return c;
+}
+`;
+
+const WATER_ANIME = /* glsl */ `
+vec3 waterExtra(vec3 col, vec3 wp, vec3 v){
+  float dd = wp.x - coastX(wp.z) + 1.6;
+  float n = vnoise(wp.xz * vec2(0.15, 0.5) + uTime * 0.1);
+  float crest = sin(dd * 0.42 + uTime * 1.5 + n * 3.0);
+  float band = smoothstep(0.86, 1.0, crest) * (1.0 - smoothstep(3.0, 26.0, dd)) * smoothstep(-0.5, 1.0, dd);
+  float shore = smoothstep(2.2, 0.0, dd) * (0.55 + 0.45 * vnoise(wp.xz * 1.5 + uTime));
+  float foam = max(band * (0.6 + 0.4 * n), shore);
+  return mix(col, vec3(1.0, 0.9, 0.84), foam * 0.85);
 }
 `;
 
 export default function build(ctx: BuildCtx): World {
   const { scene, quality } = ctx;
   const low = quality === 'low';
+  const A = ctx.style === 'anime';
   const rand = rng(1984);
   const n1 = simplex2(11);
   const n2 = simplex2(12);
 
-  const sunDir = new THREE.Vector3(0.95, -0.006, -0.3).normalize();
-  const kit = makeKit(SKY_FULL, { uSunDir: { value: sunDir } }, [38, 230], low);
+  const sunDir = A ? new THREE.Vector3(0.95, 0.028, -0.3).normalize() : new THREE.Vector3(0.95, -0.006, -0.3).normalize();
 
   /* ------------------------------------------------------------ terrain */
   const coastX = (z: number) => 36 + n2(z * 0.015, 3.7) * 7;
   const heightAt = (x: number, z: number) => {
     let h = 0.75 + fbm2(n1, x * 0.022, z * 0.022, 3) * 1.4 + n1(x * 0.09 + 40, z * 0.09) * 0.18;
-    // long low dunes far to the west and north
     h += smoothstep(60, 160, Math.hypot(x + 20, z + 30)) * (2.5 + n2(x * 0.01, z * 0.01) * 2);
     h = Math.max(h, 0.3 + n1(x * 0.05, z * 0.05) * 0.1);
     const cx = coastX(z);
@@ -99,38 +178,67 @@ export default function build(ctx: BuildCtx): World {
     return h * (1 - sea) - sea * 2.4;
   };
 
-  const groundGeo = terrain(heightAt, 640, low ? 128 : 176, 40, -20);
-  const ground = new THREE.Mesh(groundGeo, groundMaterial(kit, GROUND, 0.42));
-  scene.add(ground);
+  // the coastline as a texture, so shaders know where the surf is
+  const coastData = new Uint8Array(1024 * 4);
+  for (let i = 0; i < 1024; i++) {
+    const z = (i / 1023) * 800 - 400;
+    coastData[i * 4] = Math.round(THREE.MathUtils.clamp((coastX(z) - 25) / 25, 0, 1) * 255);
+  }
+  const coastTex = new THREE.DataTexture(coastData, 1024, 1, THREE.RGBAFormat);
+  coastTex.magFilter = coastTex.minFilter = THREE.LinearFilter;
+  coastTex.needsUpdate = true;
 
-  const sea = new THREE.Mesh(new THREE.PlaneGeometry(3200, 3200).rotateX(-Math.PI / 2), waterMaterial(kit, { tint: '#ffffff', dark: 0.35, waveAmp: 0.32 }));
-  sea.position.set(1612, 0, 0); // west edge sits just inland of the beach
+  const kit = A
+    ? makeKit(SKY_ANIME, { uSunDir: { value: sunDir }, uCoast: { value: coastTex } }, [45, 260], low)
+    : makeKit(SKY_PASTEL, { uSunDir: { value: sunDir } }, [38, 230], low);
+
+  scene.add(new THREE.Mesh(terrain(heightAt, 640, low ? 128 : 176, 40, -20), groundMaterial(kit, A ? GROUND_ANIME : GROUND_PASTEL, A ? 0.55 : 0.42)));
+
+  const sea = new THREE.Mesh(
+    new THREE.PlaneGeometry(3200, 3200).rotateX(-Math.PI / 2),
+    A
+      ? waterMaterial(kit, { tint: '#f4f6ff', dark: 0.28, waveAmp: 0.26, extra: WATER_ANIME, stroke: 0.35 })
+      : waterMaterial(kit, { tint: '#ffffff', dark: 0.35, waveAmp: 0.32 }),
+  );
+  sea.position.set(1612, 0, 0);
   scene.add(sea);
 
   const sky = skyDome(kit);
   scene.add(sky);
+  const follow: THREE.Object3D[] = [sky];
 
-  /* ---------------------------------------------------------------- palms */
+  if (A) {
+    // a few early stars high above the dusk
+    const st = stars(kit, { count: low ? 90 : 160, rand, size: [2.4, 5.5], atlas: splatAtlas(), look: 'dot', minY: 0.58, bigShare: 0.06, color: '#fff6e8' });
+    scene.add(st);
+    follow.push(st);
+  }
+
+  /* --------------------------------------------------------------- materials */
   const frondTex = frondTexture();
-  const trunkMat = silhouette(kit, { color: '#120d14', sway: 0.35, swayHeight: 12, swayFreq: 0.9, fogMax: 0.8 });
-  const frondMat = silhouette(kit, {
-    color: '#110c13', map: frondTex, alphaTest: 0.45, sway: 0.35, swayHeight: 12, swayFreq: 0.9, fogMax: 0.8, side: THREE.DoubleSide,
-  });
-  const trunkMatM = silhouette(kit, { color: '#120d14', sway: 0.35, swayHeight: 12, swayFreq: 0.9, fogMax: 0.8, merged: true });
-  const frondMatM = silhouette(kit, {
-    color: '#110c13', map: frondTex, alphaTest: 0.45, sway: 0.35, swayHeight: 12, swayFreq: 0.9, fogMax: 0.8, side: THREE.DoubleSide, merged: true,
-  });
+  const sway = { sway: 0.35, swayHeight: 12, swayFreq: 0.9 };
+  const trunkLook = A
+    ? { color: '#0e0a0a', light: sunDir, rim: '#5e2c12', rimPower: 3, fogMax: 0.8 }
+    : { color: '#120d14', fogMax: 0.8 };
+  const frondLook = A
+    ? { color: '#060b07', light: sunDir, trans: '#4a2808', rim: '#2e160a', rimPower: 3.5, fogMax: 0.8 }
+    : { color: '#110c13', fogMax: 0.8 };
+  const trunkMat = silhouette(kit, { ...trunkLook, ...sway });
+  const frondMat = silhouette(kit, { ...frondLook, ...sway, map: frondTex, alphaTest: 0.45, side: THREE.DoubleSide });
+  const trunkMatM = silhouette(kit, { ...trunkLook, ...sway, merged: true });
+  const frondMatM = silhouette(kit, { ...frondLook, ...sway, map: frondTex, alphaTest: 0.45, side: THREE.DoubleSide, merged: true });
 
   const colliders: { x: number; z: number; r: number }[] = [];
   const spawn = { x: 0, z: 10, yaw: 0, pitch: 0.16 };
 
+  /* ---------------------------------------------------------------- palms */
   // Hand-placed palms that recreate the drawing from the spawn point.
   // [x, z, height, lean, bow, rotY]
   const hero: [number, number, number, number, number, number][] = [
-    [-8.2, -3, 8.6, 2.3, -0.6, 0], // left giant leaning right
-    [-5.0, -5, 11.5, 2.6, -2.2, 0], // arch, left half
-    [1.3, -5, 9.6, -2.3, 1.8, 0], // arch, right half
-    [2.6, -3, 9.4, 4.0, -2.4, 0], // right giant sweeping right
+    [-8.2, -3, 8.6, 2.3, -0.6, 0],
+    [-5.0, -5, 11.5, 2.6, -2.2, 0],
+    [1.3, -5, 9.6, -2.3, 1.8, 0],
+    [2.6, -3, 9.4, 4.0, -2.4, 0],
     [7.6, -9, 7.0, -0.9, 0.9, 0],
     [13.2, -9, 6.4, -1.8, 1.1, 0],
     [-3.9, -14, 5.8, 1.3, 0.3, 0],
@@ -151,7 +259,6 @@ export default function build(ctx: BuildCtx): World {
       fronds: small ? 7 : 9, frondLen: small ? 1.4 : 2.2 + h * 0.1, droop: small ? 0.5 : 0.7,
     });
     const y = heightAt(x, z) - 0.2;
-    // lean is authored along +x; rotY 0 keeps it in the picture plane
     heroTrunks.push(placed(p.trunk, x, y, z, ry));
     heroFronds.push(placed(p.fronds, x, y, z, ry));
     p.trunk.dispose();
@@ -161,7 +268,7 @@ export default function build(ctx: BuildCtx): World {
   scene.add(new THREE.Mesh(merge(heroTrunks, ['aOrigin']), trunkMatM));
   scene.add(new THREE.Mesh(merge(heroFronds, ['aOrigin']), frondMatM));
 
-  // The swing palm: leans out over the beach toward the sea.
+  // The swing palm leans out over the beach toward the sunken sun.
   const swingBase = new THREE.Vector3(coastX(-24) - 14, 0, -24);
   swingBase.y = heightAt(swingBase.x, swingBase.z) - 0.2;
   const swingPalm = palm(rand, {
@@ -174,7 +281,7 @@ export default function build(ctx: BuildCtx): World {
       new THREE.Vector3(8.8, 6.6, 0),
     ],
   });
-  const swingYaw = 0.3; // reach out over the sea toward the sunken sun
+  const swingYaw = 0.3;
   scene.add(new THREE.Mesh(merge([placed(swingPalm.trunk, swingBase.x, swingBase.y, swingBase.z, swingYaw)], ['aOrigin']), trunkMatM));
   scene.add(new THREE.Mesh(merge([placed(swingPalm.fronds, swingBase.x, swingBase.y, swingBase.z, swingYaw)], ['aOrigin']), frondMatM));
   colliders.push(circle(swingBase.x, swingBase.z, 0.55));
@@ -192,26 +299,21 @@ export default function build(ctx: BuildCtx): World {
     { height: 2.2, lean: 0.3, bow: 0.1 },
   ].map((v) => {
     const small = v.height < 3;
-    return palm(rand, {
-      ...v,
-      rBase: small ? 0.1 : 0.24, rTop: small ? 0.06 : 0.13,
-      fronds: small ? 7 : 9, frondLen: small ? 1.5 : 3.2, droop: 0.75,
-    });
+    return palm(rand, { ...v, rBase: small ? 0.1 : 0.24, rTop: small ? 0.06 : 0.13, fronds: small ? 7 : 9, frondLen: small ? 1.5 : 3.2, droop: 0.75 });
   });
 
   const heroXZ: [number, number][] = hero.map(([x, z]) => [x, z]);
   heroXZ.push([swingBase.x, swingBase.z]);
+  const inView = (x: number, z: number) => z < spawn.z && z > -34 && Math.abs(x) < 24;
   const groveSpots = scatter(
     rand,
     low ? 70 : 120,
     () => [range(rand, -110, 40), range(rand, -130, 80)],
     (x, z) => {
       if (x > coastX(z) - 8) return false;
-      if (Math.hypot(x - 0, z + 10) > 125) return false;
+      if (Math.hypot(x, z + 10) > 125) return false;
       if (Math.hypot(x - spawn.x, z - spawn.z) < 6) return false;
-      // keep the drawing's view uncluttered
-      if (z < spawn.z && z > -34 && Math.abs(x) < 24) return false;
-      // keep a path to the swing open
+      if (inView(x, z)) return false;
       if (Math.abs(z + 24) < 4 && x > 0) return false;
       return true;
     },
@@ -231,14 +333,71 @@ export default function build(ctx: BuildCtx): World {
     scene.add(instanced(v.fronds, frondMat, perVariant[i]));
   });
 
-  /* ---------------------------------------------------------------- grass */
+  /* ------------------------------------------------------- undergrowth */
+  // ferns: palms with almost no trunk
+  const fern = palm(rand, { height: 0.25, lean: 0, bow: 0, rBase: 0.05, rTop: 0.04, fronds: 8, frondLen: 1.2, droop: 0.45 });
+  const fernSpots: { x: number; y: number; z: number; ry: number; s: number }[] = [];
+  for (let i = 0; i < (low ? 60 : 130); i++) {
+    const x = range(rand, -95, 30), z = range(rand, -115, 70);
+    if (x > coastX(z) - 16 || inView(x, z) || Math.hypot(x - spawn.x, z - spawn.z) < 4) continue;
+    fernSpots.push({ x, y: heightAt(x, z) - 0.05, z, ry: rand() * 6.28, s: 0.7 + rand() * 0.8 });
+  }
+  scene.add(instanced(fern.fronds, frondMat, fernSpots));
+  fern.trunk.dispose();
+
+  const bushMat = A
+    ? silhouette(kit, { color: '#1a2414', shade: '#0b100a', light: sunDir, rim: '#a85a24', rimPower: 2.5, fogMax: 0.75 })
+    : silhouette(kit, { color: '#120d14', fogMax: 0.7 });
+  const bushes = [0, 1, 2].map(() => bush(rand));
+  const bushSpots: { x: number; y: number; z: number; ry: number; s: number }[][] = [[], [], []];
+  for (let i = 0; i < (low ? 40 : 80); i++) {
+    const x = range(rand, -100, 30), z = range(rand, -120, 75);
+    if (x > coastX(z) - 14 || Math.hypot(x - spawn.x, z - spawn.z) < 5) continue;
+    if (inView(x, z) && z > -20) continue;
+    bushSpots[i % 3].push({ x, y: heightAt(x, z) - 0.1, z, ry: rand() * 6.28, s: 0.7 + rand() * 0.9 });
+  }
+  bushes.forEach((g, i) => bushSpots[i].length && scene.add(instanced(g, bushMat, bushSpots[i])));
+
+  /* ------------------------------------------------------------- the beach */
+  const rockMat = A
+    ? silhouette(kit, { color: '#4a3228', shade: '#1a1014', light: sunDir, rim: '#ff9a55', rimPower: 2, fogMax: 0.8 })
+    : silhouette(kit, { color: '#120d14', fogMax: 0.75 });
+  const rockGeos: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < 18; i++) {
+    const z = range(rand, -110, 60);
+    const x = coastX(z) - range(rand, -1, 12);
+    const s = 0.3 + rand() * 0.9;
+    const g = placed(rock(rand, 0.6), x, heightAt(x, z) - s * 0.25, z, rand() * 6, s);
+    g.deleteAttribute('aOrigin');
+    rockGeos.push(g);
+    if (s > 0.6) colliders.push(circle(x, z, s));
+  }
+  // driftwood logs
+  for (let i = 0; i < 3; i++) {
+    const z = range(rand, -70, 40);
+    const x = coastX(z) - range(rand, 5, 11);
+    const y = heightAt(x, z) + 0.12;
+    const a = rand() * Math.PI;
+    const L = 2 + rand() * 2;
+    const p0 = new THREE.Vector3(x - Math.cos(a) * L / 2, y, z - Math.sin(a) * L / 2);
+    const p1 = new THREE.Vector3(x + Math.cos(a) * L / 2, y + 0.08, z + Math.sin(a) * L / 2);
+    rockGeos.push(taperedTube(new THREE.LineCurve3(p0, p1), 4, 6, 0.16, 0.1, 0.2, rand));
+  }
+  scene.add(new THREE.Mesh(merge(rockGeos), rockMat));
+
+  /* --------------------------------------------------------------- grass */
   const grassGeo = (() => {
     const a = new THREE.PlaneGeometry(1, 1);
     a.translate(0, 0.5, 0);
     const b = a.clone().rotateY(Math.PI / 2);
     return merge([a, b]);
   })();
-  const grassMat = silhouette(kit, { color: '#120d14', map: grassTexture(), alphaTest: 0.5, sway: 0.12, swayHeight: 1, swayFreq: 1.6, fogMax: 0.6, side: THREE.DoubleSide });
+  const grassMat = silhouette(
+    kit,
+    A
+      ? { color: '#070c06', map: grassTexture(), alphaTest: 0.5, sway: 0.12, swayHeight: 1, swayFreq: 1.6, fogMax: 0.7, side: THREE.DoubleSide, light: sunDir, rim: '#3a1c08', rimPower: 4 }
+      : { color: '#120d14', map: grassTexture(), alphaTest: 0.5, sway: 0.12, swayHeight: 1, swayFreq: 1.6, fogMax: 0.6, side: THREE.DoubleSide },
+  );
   const tufts: { x: number; y: number; z: number; ry: number; s: number; sy: number }[] = [];
   for (let i = 0; i < (low ? 500 : 1100); i++) {
     const x = range(rand, -90, 40);
@@ -252,7 +411,7 @@ export default function build(ctx: BuildCtx): World {
   const swing = new THREE.Group();
   swing.position.copy(pivot);
   const ropeLen = pivot.y - heightAt(pivot.x, pivot.z) - 0.62;
-  const ropeMat = silhouette(kit, { color: '#0f0b10', fogMax: 0.8 });
+  const ropeMat = A ? silhouette(kit, { color: '#2a1a14', light: sunDir, rim: '#ff9a50', fogMax: 0.8 }) : silhouette(kit, { color: '#0f0b10', fogMax: 0.8 });
   const rope = new THREE.CylinderGeometry(0.025, 0.025, ropeLen, 4);
   rope.translate(0, -ropeLen / 2, 0);
   const r1 = new THREE.Mesh(rope, ropeMat);
@@ -268,6 +427,7 @@ export default function build(ctx: BuildCtx): World {
   let swingTarget = 0.04;
   let swingPhase = 0;
   let lastCreakSign = 1;
+  let currentAngle = 0;
   const omega = Math.sqrt(9.8 / ropeLen);
   const seatLocal = new THREE.Vector3();
   const swingAxis = new THREE.Vector3(0, 0, 1).applyAxisAngle(new THREE.Vector3(0, 1, 0), swingYaw);
@@ -279,12 +439,10 @@ export default function build(ctx: BuildCtx): World {
     kind: 'seat',
     pos: new THREE.Vector3(pivot.x, heightAt(pivot.x, pivot.z), pivot.z),
     radius: 2.6,
-    // face out to sea, along the swing's local +x
     seatYaw: Math.atan2(-Math.cos(swingYaw), Math.sin(swingYaw)),
     seatPitch: 0.08,
     exit: new THREE.Vector3(-1.9, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), swingYaw).add(pivot),
     seat: (_t, out) => {
-      // eye sits just above the seat and follows the pendulum
       seatLocal.set(0, -ropeLen + 0.95, 0).applyAxisAngle(swingAxis, currentAngle);
       out.copy(pivot).add(seatLocal);
     },
@@ -295,22 +453,46 @@ export default function build(ctx: BuildCtx): World {
       swingTarget = 0.04;
     },
   };
-  let currentAngle = 0;
 
-  /* ---------------------------------------------------------------- birds */
-  const birds = flock(kit, rand, low ? 9 : 16, new THREE.Vector3(10, 30, -60), 45, '#140e16');
+  /* ---------------------------------------------------------------- fauna */
+  const birds = flock(kit, rand, low ? 9 : 16, new THREE.Vector3(10, 30, -60), 45, A ? '#1a1218' : '#140e16');
   scene.add(birds.mesh);
+
+  const crabMats = A
+    ? {
+        body: silhouette(kit, { color: '#b5442a', shade: '#4a1712', light: sunDir, rim: '#ffb070', fogMax: 0.8 }),
+        eye: silhouette(kit, { color: '#0a0606', fogMax: 0.8 }),
+      }
+    : { body: silhouette(kit, { color: '#120d14', fogMax: 0.75 }) };
+  const critters: Creature[] = [];
+  for (let i = 0; i < (low ? 4 : 7); i++) {
+    const z = range(rand, -60, 30);
+    const c = wanderer(crab(crabMats), {
+      home: { x: coastX(z) - 6, z, r: 9 },
+      speed: 0.9,
+      fleeSpeed: 2.6,
+      flee: 2.6,
+      sideways: true,
+      surfaceAt: heightAt,
+      ok: (x, zz) => x > coastX(zz) - 13 && x < coastX(zz) - 1.8,
+      idle: [0.8, 4],
+      rand,
+      scale: 0.9 + rand() * 0.6,
+      cull: 60,
+    });
+    scene.add(c.root);
+    critters.push(c);
+  }
+
+  const dolphinMat = A
+    ? { body: silhouette(kit, { color: '#41506a', shade: '#121826', light: sunDir, rim: '#ffb070', rimPower: 2, fogMax: 0.9 }) }
+    : { body: silhouette(kit, { color: '#120d14', fogMax: 0.85 }) };
+  const pod = dolphins(dolphinMat, rand, 3, { x0: 70, x1: 150, z0: -90, z1: 40 });
+  scene.add(pod.group);
 
   /* ------------------------------------------------------------- memories */
   const mem = (x: number, z: number, lift = 1.3) => new THREE.Vector3(x, heightAt(x, z) + lift, z);
-  const memories = [
-    mem(-1.6, -9.5),
-    mem(coastX(8) - 2, 8, 1.1),
-    mem(-46, -38),
-    mem(pivot.x + 2.5, pivot.z - 3),
-    mem(-30, 42),
-    mem(coastX(-70) - 3, -70, 1.1),
-  ];
+  const memories = [mem(-1.6, -9.5), mem(coastX(8) - 2, 8, 1.1), mem(-46, -38), mem(pivot.x + 2.5, pivot.z - 3), mem(-30, 42), mem(coastX(-70) - 3, -70, 1.1)];
 
   return {
     kit,
@@ -324,14 +506,15 @@ export default function build(ctx: BuildCtx): World {
     memoryColor: '#ffd36b',
     interactables: [swingSeat],
     ambience: 'shore',
-    post: { warp: 2.2, grain: 0.9, vignette: 0.22 },
-    followCamera: [sky],
+    post: A ? { warp: 0, grain: 0, vignette: 0.24, bloom: 0.7, threshold: 0.8, saturation: 1.1 } : { warp: 2.2, grain: 0.9, vignette: 0.22 },
+    followCamera: follow,
     update(t, dt, f) {
       birds.update(t, dt);
+      pod.update(dt);
+      for (const c of critters) c.update(t, dt, f.playerPos);
       swingAmp += (swingTarget - swingAmp) * (1 - Math.exp(-dt * 0.6));
       swingPhase += omega * dt;
       currentAngle = Math.sin(swingPhase) * swingAmp;
-      // swing plane is perpendicular to the seat's long axis
       swing.quaternion.setFromAxisAngle(new THREE.Vector3(0, 1, 0), swingYaw);
       swing.rotateOnWorldAxis(swingAxis, currentAngle);
       if (f.seated === 'swing') {

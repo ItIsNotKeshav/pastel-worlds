@@ -6,7 +6,7 @@ import { paperTexture } from './textures';
  * paper. A fixed screen-space warp roughens every edge like pastel on tooth,
  * and the paper grain shows through in the lightest pits.
  */
-export class PaperPass {
+export class PaperPass implements Post {
   target: THREE.WebGLRenderTarget;
   private scene = new THREE.Scene();
   private cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -82,6 +82,9 @@ export class PaperPass {
     this.mat.uniforms.uDpr.value = dpr;
   }
 
+  get fade() {
+    return this.mat.uniforms.uFade.value;
+  }
   set fade(v: number) {
     this.mat.uniforms.uFade.value = v;
   }
@@ -102,5 +105,175 @@ export class PaperPass {
   dispose() {
     this.target.dispose();
     this.mat.dispose();
+  }
+}
+
+export interface Post {
+  setSize(w: number, h: number, dpr: number): void;
+  render(scene: THREE.Scene, camera: THREE.Camera): void;
+  fade: number;
+  dispose(): void;
+}
+
+const FS_VERT = /* glsl */ `varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+
+/**
+ * Anime pass: soft two-level bloom so moons, suns, stars and glowing things
+ * bleed light the way painted backgrounds do, plus a light grade and vignette.
+ */
+export class AnimePass implements Post {
+  private target: THREE.WebGLRenderTarget;
+  private a: THREE.WebGLRenderTarget;
+  private b: THREE.WebGLRenderTarget;
+  private c: THREE.WebGLRenderTarget;
+  private d: THREE.WebGLRenderTarget;
+  private scene = new THREE.Scene();
+  private cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  private quad: THREE.Mesh;
+  private bright: THREE.ShaderMaterial;
+  private blur: THREE.ShaderMaterial;
+  private comp: THREE.ShaderMaterial;
+  private _fade = 1;
+
+  constructor(private renderer: THREE.WebGLRenderer, samples: number, cfg: { vignette: number; bloom?: number; threshold?: number; saturation?: number }) {
+    const opts = { type: THREE.UnsignedByteType, depthBuffer: false, stencilBuffer: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter };
+    this.target = new THREE.WebGLRenderTarget(4, 4, { samples, type: THREE.UnsignedByteType, depthBuffer: true, stencilBuffer: false });
+    this.a = new THREE.WebGLRenderTarget(4, 4, opts);
+    this.b = new THREE.WebGLRenderTarget(4, 4, opts);
+    this.c = new THREE.WebGLRenderTarget(4, 4, opts);
+    this.d = new THREE.WebGLRenderTarget(4, 4, opts);
+    [this.target, this.a, this.b, this.c, this.d].forEach((t) => (t.texture.colorSpace = THREE.NoColorSpace));
+
+    this.bright = new THREE.ShaderMaterial({
+      uniforms: { tSrc: { value: null }, uTexel: { value: new THREE.Vector2() }, uThreshold: { value: cfg.threshold ?? 0.68 } },
+      vertexShader: FS_VERT,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tSrc; uniform vec2 uTexel; uniform float uThreshold; varying vec2 vUv;
+        void main(){
+          vec3 s = texture2D(tSrc, vUv + uTexel * vec2(-1.0, -1.0)).rgb + texture2D(tSrc, vUv + uTexel * vec2(1.0, -1.0)).rgb
+                 + texture2D(tSrc, vUv + uTexel * vec2(-1.0, 1.0)).rgb + texture2D(tSrc, vUv + uTexel * vec2(1.0, 1.0)).rgb;
+          s *= 0.25;
+          float l = max(s.r, max(s.g, s.b));
+          float k = smoothstep(uThreshold, uThreshold + 0.25, l);
+          gl_FragColor = vec4(s * k, 1.0);
+        }`,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.blur = new THREE.ShaderMaterial({
+      uniforms: { tSrc: { value: null }, uDir: { value: new THREE.Vector2() } },
+      vertexShader: FS_VERT,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tSrc; uniform vec2 uDir; varying vec2 vUv;
+        void main(){
+          vec3 c = texture2D(tSrc, vUv).rgb * 0.2270;
+          c += (texture2D(tSrc, vUv + uDir * 1.3846).rgb + texture2D(tSrc, vUv - uDir * 1.3846).rgb) * 0.3162;
+          c += (texture2D(tSrc, vUv + uDir * 3.2308).rgb + texture2D(tSrc, vUv - uDir * 3.2308).rgb) * 0.0703;
+          gl_FragColor = vec4(c, 1.0);
+        }`,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.comp = new THREE.ShaderMaterial({
+      uniforms: {
+        tScene: { value: this.target.texture },
+        tA: { value: this.a.texture },
+        tC: { value: this.c.texture },
+        uRes: { value: new THREE.Vector2(4, 4) },
+        uBloom: { value: cfg.bloom ?? 0.9 },
+        uSat: { value: cfg.saturation ?? 1.08 },
+        uVignette: { value: cfg.vignette },
+        uFade: { value: 1 },
+        uTime: { value: 0 },
+      },
+      vertexShader: FS_VERT,
+      fragmentShader: /* glsl */ `
+        uniform sampler2D tScene; uniform sampler2D tA; uniform sampler2D tC;
+        uniform vec2 uRes; uniform float uBloom; uniform float uSat; uniform float uVignette; uniform float uFade; uniform float uTime;
+        varying vec2 vUv;
+        float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+        void main(){
+          vec3 c = texture2D(tScene, vUv).rgb;
+          vec3 g = texture2D(tA, vUv).rgb * 0.55 + texture2D(tC, vUv).rgb * 0.75;
+          c += g * uBloom;
+          // gentle shoulder on the brightest channel, so hues do not shift as they clip
+          float m = max(c.r, max(c.g, c.b));
+          c *= (m / (1.0 + max(m - 0.9, 0.0) * 1.2)) / max(m, 1e-4);
+          float l = dot(c, vec3(0.299, 0.587, 0.114));
+          c = mix(vec3(l), c, uSat);
+          vec2 q = vUv - 0.5;
+          q.x *= uRes.x / uRes.y;
+          c *= mix(1.0 - uVignette, 1.0, smoothstep(1.1, 0.3, length(q)));
+          c += (h(gl_FragCoord.xy + fract(uTime) * 91.0) - 0.5) * 0.012;
+          gl_FragColor = vec4(clamp(c, 0.0, 1.0) * uFade, 1.0);
+        }`,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const tri = new THREE.BufferGeometry();
+    tri.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
+    tri.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 2, 0, 0, 2], 2));
+    this.quad = new THREE.Mesh(tri, this.comp);
+    this.quad.frustumCulled = false;
+    this.scene.add(this.quad);
+  }
+
+  setSize(w: number, h: number, dpr: number) {
+    const W = Math.max(1, Math.floor(w * dpr));
+    const H = Math.max(1, Math.floor(h * dpr));
+    this.target.setSize(W, H);
+    const qw = Math.max(1, Math.floor(W / 4)), qh = Math.max(1, Math.floor(H / 4));
+    this.a.setSize(qw, qh);
+    this.b.setSize(qw, qh);
+    const ew = Math.max(1, Math.floor(W / 10)), eh = Math.max(1, Math.floor(H / 10));
+    this.c.setSize(ew, eh);
+    this.d.setSize(ew, eh);
+    this.comp.uniforms.uRes.value.set(W, H);
+  }
+
+  get fade() {
+    return this._fade;
+  }
+  set fade(v: number) {
+    this._fade = v;
+    this.comp.uniforms.uFade.value = v;
+  }
+
+  private pass(mat: THREE.ShaderMaterial, out: THREE.WebGLRenderTarget | null) {
+    this.quad.material = mat;
+    this.renderer.setRenderTarget(out);
+    this.renderer.render(this.scene, this.cam);
+  }
+
+  render(scene: THREE.Scene, camera: THREE.Camera) {
+    const r = this.renderer;
+    r.setRenderTarget(this.target);
+    r.render(scene, camera);
+    // bright pass, quarter resolution
+    this.bright.uniforms.tSrc.value = this.target.texture;
+    this.bright.uniforms.uTexel.value.set(1 / this.target.width, 1 / this.target.height);
+    this.pass(this.bright, this.a);
+    this.blur.uniforms.tSrc.value = this.a.texture;
+    this.blur.uniforms.uDir.value.set(1 / this.a.width, 0);
+    this.pass(this.blur, this.b);
+    this.blur.uniforms.tSrc.value = this.b.texture;
+    this.blur.uniforms.uDir.value.set(0, 1 / this.a.height);
+    this.pass(this.blur, this.a);
+    // wide glow at a tenth
+    this.blur.uniforms.tSrc.value = this.a.texture;
+    this.blur.uniforms.uDir.value.set(1.5 / this.c.width, 0);
+    this.pass(this.blur, this.d);
+    this.blur.uniforms.tSrc.value = this.d.texture;
+    this.blur.uniforms.uDir.value.set(0, 1.5 / this.c.height);
+    this.pass(this.blur, this.c);
+    this.comp.uniforms.uTime.value += 0.016;
+    this.pass(this.comp, null);
+  }
+
+  dispose() {
+    [this.target, this.a, this.b, this.c, this.d].forEach((t) => t.dispose());
+    this.bright.dispose();
+    this.blur.dispose();
+    this.comp.dispose();
   }
 }

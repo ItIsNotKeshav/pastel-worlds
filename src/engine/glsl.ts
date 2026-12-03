@@ -39,3 +39,35 @@ vec3 applyFog(vec3 col, vec3 wp, float maxAmount){
   return mix(col, fogColor(d / max(dist, 1e-4)), f);
 }
 `;
+
+/** Anime helpers: a painted moon with maria, craters and limb darkening. Needs NOISE. */
+export const MOON = /* glsl */ `
+vec2 moonUV(vec3 dir, vec3 moonDir, float moonR){
+  vec3 right = normalize(cross(moonDir, vec3(0.0, 1.0, 0.0)));
+  vec3 up = cross(right, moonDir);
+  return vec2(dot(dir, right), dot(dir, up)) / moonR;
+}
+vec3 moonSurface(vec2 uv, vec3 tint){
+  float r2 = dot(uv, uv);
+  float z = sqrt(max(1.0 - r2, 0.0));
+  float maria = smoothstep(0.5, 0.7, fbm(uv * 2.2 + 4.3));
+  float mid = fbm(uv * 4.2 + 1.7);
+  float fine = vnoise(uv * 16.0);
+  // sparse craters on two offset grids
+  float floorDark = 0.0, rimLit = 0.0;
+  for (int k = 0; k < 2; k++) {
+    vec2 g = uv * (k == 0 ? 3.1 : 6.3) + float(k) * 17.3;
+    vec2 ci = floor(g);
+    vec2 cf = fract(g) - 0.5;
+    float keep = step(k == 0 ? 0.55 : 0.7, hash12(ci + 5.1));
+    vec2 o = vec2(hash12(ci), hash12(ci + 11.7)) - 0.5;
+    float cr = length(cf - o * 0.5);
+    float rad = 0.08 + 0.14 * hash12(ci + 3.3);
+    floorDark += smoothstep(rad, rad * 0.5, cr) * 0.06 * keep;
+    rimLit += smoothstep(rad * 1.3, rad, cr) * smoothstep(rad * 0.7, rad, cr) * 0.05 * keep;
+  }
+  float alb = 1.0 - maria * 0.24 - (mid - 0.5) * 0.12 - (fine - 0.5) * 0.05 - floorDark + rimLit;
+  float limb = mix(0.7, 1.0, pow(z, 0.4));
+  return tint * alb * limb;
+}
+`;

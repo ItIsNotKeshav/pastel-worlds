@@ -71,6 +71,15 @@ export interface SilhouetteOpts {
   grain?: number;
   /** geometry carries a per-vertex `aOrigin` (merged trees) */
   merged?: boolean;
+  /** direction toward the main light (sun or moon) for the anime extras below */
+  light?: THREE.Vector3;
+  /** coloured edge light on surfaces facing the light */
+  rim?: THREE.ColorRepresentation;
+  rimPower?: number;
+  /** light glowing through thin leaves when you look toward the light */
+  trans?: THREE.ColorRepresentation;
+  /** two-tone cel shading: colour in shadow */
+  shade?: THREE.ColorRepresentation;
 }
 
 export function silhouette(kit: Kit, o: SilhouetteOpts) {
@@ -84,20 +93,32 @@ export function silhouette(kit: Kit, o: SilhouetteOpts) {
     uSwayH: { value: o.swayHeight ?? 10 },
     uFogMax: { value: o.fogMax ?? 1 },
     uGrain: { value: o.grain ?? 0.04 },
+    uLightDir: { value: (o.light ?? new THREE.Vector3(0, 1, 0)).clone().normalize() },
+    uRimCol: { value: new THREE.Color(o.rim ?? 0) },
+    uRimPow: { value: o.rimPower ?? 2.5 },
+    uTransCol: { value: new THREE.Color(o.trans ?? 0) },
+    uShade: { value: new THREE.Color(o.shade ?? 0) },
   };
+  const defines: Record<string, string> = {};
+  if (o.map) defines.USE_ALPHA_TEX = '';
+  if (o.merged) defines.MERGED_ORIGIN = '';
+  if (o.rim !== undefined) defines.USE_RIM = '';
+  if (o.trans !== undefined) defines.USE_TRANS = '';
+  if (o.shade !== undefined) defines.USE_TOON = '';
   return new THREE.ShaderMaterial({
     uniforms,
-    defines: { ...(o.map ? { USE_ALPHA_TEX: '' } : {}), ...(o.merged ? { MERGED_ORIGIN: '' } : {}) },
+    defines,
     side: o.side ?? THREE.FrontSide,
     vertexShader: /* glsl */ `
       uniform float uTime; uniform float uSway; uniform float uSwayFreq; uniform float uSwayH;
-      varying vec3 vWP; varying vec2 vUv;
+      varying vec3 vWP; varying vec2 vUv; varying vec3 vN; varying vec3 vICol;
       #ifdef MERGED_ORIGIN
       attribute vec3 aOrigin;
       #endif
       void main(){
         vUv = uv;
         vec4 wp = vec4(position, 1.0);
+        vec3 nrm = normal;
         vec3 origin = vec3(0.0);
         float localY = position.y;
         #ifdef MERGED_ORIGIN
@@ -105,11 +126,17 @@ export function silhouette(kit: Kit, o: SilhouetteOpts) {
           localY = position.y - aOrigin.y;
         #elif defined(USE_INSTANCING)
           wp = instanceMatrix * wp;
+          nrm = mat3(instanceMatrix) * nrm;
           origin = (modelMatrix * instanceMatrix * vec4(0.0,0.0,0.0,1.0)).xyz;
         #else
           origin = (modelMatrix * vec4(0.0,0.0,0.0,1.0)).xyz;
         #endif
+        vICol = vec3(1.0);
+        #ifdef USE_INSTANCING_COLOR
+          vICol = instanceColor;
+        #endif
         wp = modelMatrix * wp;
+        vN = normalize(mat3(modelMatrix) * nrm);
         if (uSway > 0.0) {
           float h = max(localY, 0.0) / uSwayH;
           float k = h * h;
@@ -123,13 +150,29 @@ export function silhouette(kit: Kit, o: SilhouetteOpts) {
       }`,
     fragmentShader: header(kit) + /* glsl */ `
       uniform vec3 uColor; uniform sampler2D uMap; uniform float uAlphaTest; uniform float uFogMax; uniform float uGrain;
-      varying vec3 vWP; varying vec2 vUv;
+      uniform vec3 uLightDir; uniform vec3 uRimCol; uniform float uRimPow; uniform vec3 uTransCol; uniform vec3 uShade;
+      varying vec3 vWP; varying vec2 vUv; varying vec3 vN; varying vec3 vICol;
       void main(){
         #ifdef USE_ALPHA_TEX
           float a = texture2D(uMap, vUv).a;
           if (a < uAlphaTest) discard;
         #endif
-        vec3 col = uColor + (vnoise(vWP.xy * 7.0 + vWP.z * 3.0) - 0.5) * uGrain;
+        vec3 v = normalize(vWP - cameraPosition);
+        vec3 n = normalize(vN);
+        if (dot(n, v) > 0.0) n = -n; // two-sided
+        vec3 col = uColor * vICol;
+        #ifdef USE_TOON
+          float ndl = dot(n, uLightDir);
+          col = mix(uShade * vICol, col, smoothstep(-0.05, 0.25, ndl));
+        #endif
+        col += (vnoise(vWP.xy * 7.0 + vWP.z * 3.0) - 0.5) * uGrain;
+        #ifdef USE_RIM
+          float edge = pow(1.0 - clamp(dot(n, -v), 0.0, 1.0), uRimPow);
+          col += uRimCol * edge * (0.25 + 0.75 * max(dot(n, uLightDir), 0.0));
+        #endif
+        #ifdef USE_TRANS
+          col += uTransCol * pow(max(dot(v, uLightDir), 0.0), 5.0);
+        #endif
         col = applyFog(col, vWP, uFogMax);
         gl_FragColor = vec4(col, 1.0);
       }`,
@@ -164,7 +207,8 @@ export function groundMaterial(kit: Kit, body: string, fogMax = 1, extra: Record
 
 /* ---------------------------------------------------------------- water */
 
-export function waterMaterial(kit: Kit, o: { tint: THREE.ColorRepresentation; dark: number; waveAmp: number; scale?: number }) {
+/** `extra` may define `vec3 waterExtra(vec3 col, vec3 wp, vec3 v)` (foam and the like). */
+export function waterMaterial(kit: Kit, o: { tint: THREE.ColorRepresentation; dark: number; waveAmp: number; scale?: number; extra?: string; stroke?: number }) {
   return new THREE.ShaderMaterial({
     uniforms: {
       ...kit.uniforms,
@@ -172,6 +216,7 @@ export function waterMaterial(kit: Kit, o: { tint: THREE.ColorRepresentation; da
       uDark: { value: o.dark },
       uWaveAmp: { value: o.waveAmp },
       uWScale: { value: o.scale ?? 1 },
+      uStroke: { value: o.stroke ?? 1 },
     },
     vertexShader: /* glsl */ `
       varying vec3 vWP;
@@ -180,8 +225,9 @@ export function waterMaterial(kit: Kit, o: { tint: THREE.ColorRepresentation; da
         vWP = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
       }`,
-    fragmentShader: header(kit) + /* glsl */ `
-      uniform vec3 uTint; uniform float uDark; uniform float uWaveAmp; uniform float uWScale;
+    defines: o.extra ? { USE_WATER_EXTRA: '' } : {},
+    fragmentShader: header(kit) + (o.extra ?? '') + /* glsl */ `
+      uniform vec3 uTint; uniform float uDark; uniform float uWaveAmp; uniform float uWScale; uniform float uStroke;
       varying vec3 vWP;
       void main(){
         vec3 v = normalize(vWP - cameraPosition);
@@ -195,9 +241,12 @@ export function waterMaterial(kit: Kit, o: { tint: THREE.ColorRepresentation; da
         vec3 col = skyColor(r);
         float az = atan(dot(v, uCamRight), dot(v, uCamFwd));
         float s = vnoise(vec2(az * 55.0, v.y * 320.0 + t * 0.15));
-        col *= 0.86 + 0.28 * s;
+        col *= 1.0 + (s - 0.5) * 0.28 * uStroke;
         float fres = pow(1.0 - max(dot(-v, n), 0.0), 3.0);
         col = mix(col * uDark, col, 0.3 + 0.7 * fres) * uTint;
+        #ifdef USE_WATER_EXTRA
+          col = waterExtra(col, vWP, v);
+        #endif
         col = applyFog(col, vWP, 1.0);
         gl_FragColor = vec4(col, 1.0);
       }`,
@@ -217,6 +266,8 @@ export interface StarOpts {
   accept?: (dir: THREE.Vector3) => boolean;
   atlas: THREE.Texture;
   bigShare?: number;
+  /** 'splat' = flicked paint; 'dot' = small sharp stars with glints (anime) */
+  look?: 'splat' | 'dot';
 }
 
 export function stars(kit: Kit, o: StarOpts) {
@@ -261,17 +312,27 @@ export function stars(kit: Kit, o: StarOpts) {
         gl_PointSize = aSize * uPixelRatio * mix(1.0, tw, small);
         vRot = aRot; vVar = aVar; vA = mix(1.0, tw, small);
       }`,
+    defines: o.look === 'dot' ? { DOT_STARS: '' } : {},
     fragmentShader: /* glsl */ `
       uniform sampler2D uTex; uniform vec3 uColor;
       varying float vRot; varying float vVar; varying float vA;
       void main(){
-        vec2 c = gl_PointCoord - 0.5;
-        float s = sin(vRot), co = cos(vRot);
-        c = mat2(co, -s, s, co) * c + 0.5;
-        if (c.x < 0.0 || c.y < 0.0 || c.x > 1.0 || c.y > 1.0) discard;
-        vec2 cell = vec2(mod(vVar, 2.0), floor(vVar / 2.0));
-        float a = texture2D(uTex, (c + cell) * 0.5).a;
-        if (a < 0.03) discard;
+        #ifdef DOT_STARS
+          vec2 p = (gl_PointCoord - 0.5) * 2.0;
+          float r = length(p);
+          float core = exp(-r * r * 14.0);
+          float glint = vVar > 2.5 ? (exp(-abs(p.x) * 26.0) * exp(-abs(p.y) * 2.6) + exp(-abs(p.y) * 26.0) * exp(-abs(p.x) * 2.6)) * 0.8 : 0.0;
+          float a = clamp(core + glint, 0.0, 1.0);
+          if (a * vA < 0.02) discard;
+        #else
+          vec2 c = gl_PointCoord - 0.5;
+          float s = sin(vRot), co = cos(vRot);
+          c = mat2(co, -s, s, co) * c + 0.5;
+          if (c.x < 0.0 || c.y < 0.0 || c.x > 1.0 || c.y > 1.0) discard;
+          vec2 cell = vec2(mod(vVar, 2.0), floor(vVar / 2.0));
+          float a = texture2D(uTex, (c + cell) * 0.5).a;
+          if (a < 0.03) discard;
+        #endif
         gl_FragColor = vec4(uColor, a * vA);
       }`,
   });

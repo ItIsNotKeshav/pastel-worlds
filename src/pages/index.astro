@@ -8,7 +8,16 @@ import { worlds } from '../data/worlds';
   <main class="gallery">
     <header class="intro">
       <h1>Walk into my drawings</h1>
-      <p>Three oil-pastel pictures I made as a kid, rebuilt as places you can walk around. Pick one and step inside.</p>
+      <div class="intro-side">
+        <p>Three oil-pastel pictures I made as a kid, rebuilt as places you can walk around. Pick one and step inside.</p>
+        <div class="style-pick">
+          <span id="style-label">Art style</span>
+          <div class="seg" role="group" aria-labelledby="style-label">
+            <button type="button" data-style-choice="pastel" aria-pressed="true">Pastel</button>
+            <button type="button" data-style-choice="anime" aria-pressed="false">Anime</button>
+          </div>
+        </div>
+      </div>
     </header>
 
     <nav class="panels" aria-label="Drawings">
@@ -44,4 +53,18 @@ import { worlds } from '../data/worlds';
       <span>Made by <a href="https://github.com/itisnotkeshav">Keshav</a>. Built with Astro and Three.js.</span>
     </footer>
   </main>
+  <script>
+    import { getStyle, saveStyle, type Style } from '../engine/style';
+    let style: Style = getStyle();
+    const btns = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-style-choice]'));
+    const paint = () => btns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.styleChoice === style)));
+    btns.forEach((b) =>
+      b.addEventListener('click', () => {
+        style = b.dataset.styleChoice as Style;
+        saveStyle(style);
+        paint();
+      }),
+    );
+    paint();
+  </script>
 </Base>

@@ -23,12 +23,16 @@ const thumb = await getImage({ src: w.art, width: 560, format: 'webp', quality: 
     <div class="joy-knob" id="joy-knob"></div>
 
     <header class="hud-top">
-      <a class="pill" href="/" aria-label="Back to all drawings">
+      <a class="pill back" href="/" aria-label="Back to all drawings">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg>
-        Drawings
+        <span class="back-text">Drawings</span>
       </a>
       <p class="hud-title">{w.title}</p>
       <div class="hud-right">
+        <div class="seg pill" role="group" aria-label="Art style" title="Switch art style (T)">
+          <button type="button" data-style-choice="pastel" aria-pressed="true">Pastel</button>
+          <button type="button" data-style-choice="anime" aria-pressed="false">Anime</button>
+        </div>
         <span class="pill count" id="count" role="status" aria-live="polite">
           <span class="orb" aria-hidden="true"></span>
           <span id="count-text">0 / 6</span>
@@ -55,6 +59,8 @@ const thumb = await getImage({ src: w.art, width: 560, format: 'webp', quality: 
       </button>
     </div>
 
+    <div class="curtain" id="curtain" aria-hidden="true"></div>
+
     <div class="overlay" id="start">
       <div class="card">
         <figure class="thumb"><img src={thumb.src} width={thumb.attributes.width} height={thumb.attributes.height} alt={`The original drawing: ${w.line}`} /></figure>
@@ -66,11 +72,16 @@ const thumb = await getImage({ src: w.art, width: 560, format: 'webp', quality: 
             <dt class="desk">WASD</dt><dd class="desk">Walk, hold Shift to run</dd>
             <dt class="desk">Mouse</dt><dd class="desk">Look around</dd>
             <dt class="desk">Space / E</dt><dd class="desk">Jump / interact</dd>
+            <dt class="desk">T</dt><dd class="desk">Switch between pastel and anime</dd>
             <dt class="touch">Left thumb</dt><dd class="touch">Drag to walk, push far to run</dd>
             <dt class="touch">Right thumb</dt><dd class="touch">Drag to look</dd>
           </dl>
           <div class="row">
             <button class="enter" id="enter" type="button" disabled>Loading</button>
+            <div class="seg on-card" role="group" aria-label="Art style">
+              <button type="button" data-style-choice="pastel" aria-pressed="true">Pastel</button>
+              <button type="button" data-style-choice="anime" aria-pressed="false">Anime</button>
+            </div>
           </div>
           <p class="status" id="status" role="status"></p>
         </div>

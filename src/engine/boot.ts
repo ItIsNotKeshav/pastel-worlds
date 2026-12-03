@@ -1,4 +1,5 @@
 import type { WorldFactory } from './types';
+import { getStyle, saveStyle, type Style } from './style';
 
 const loaders: Record<string, () => Promise<{ default: WorldFactory }>> = {
   'palm-dusk': () => import('../worlds/palmDusk'),
@@ -27,6 +28,7 @@ export async function boot() {
   const done = $('done');
   const params = new URLSearchParams(location.search);
   const shot = params.has('shot');
+  if (params.has('clean')) document.body.classList.add('clean');
   const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
   if (isTouch) document.body.classList.add('is-touch');
 
@@ -37,6 +39,8 @@ export async function boot() {
   }
 
   status.textContent = 'Drawing the world';
+  let style: Style = getStyle();
+  let factory: WorldFactory;
   let rt: import('./runtime').Runtime;
   try {
     const [{ Runtime }, mod] = await Promise.all([import('./runtime'), loaders[slug]()]);
@@ -87,7 +91,8 @@ export async function boot() {
         if (params.has('debug')) status.textContent = `${fps.toFixed(0)} fps @ ${dpr.toFixed(2)}x`;
       },
     });
-    rt.build(mod.default);
+    factory = mod.default;
+    rt.build(factory, style);
     const at = params.get('at');
     if (at) {
       const [x, z, yaw, pitch] = at.split(',').map(Number);
@@ -126,6 +131,41 @@ export async function boot() {
     rt.toggleMute();
     paintMute();
   };
+
+  // style toggle: every [data-style-choice] button on the page stays in sync
+  const choices = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-style-choice]'));
+  const paintStyle = () => {
+    document.documentElement.dataset.style = style;
+    for (const b of choices) b.setAttribute('aria-pressed', String(b.dataset.styleChoice === style));
+  };
+  let switching = false;
+  const switchStyle = async (next: Style) => {
+    if (next === style || switching) return;
+    switching = true;
+    style = next;
+    saveStyle(next);
+    paintStyle();
+    const curtain = $('curtain');
+    curtain.classList.add('on');
+    await new Promise((r) => setTimeout(r, 280));
+    try {
+      rt.rebuild(factory, next);
+    } catch (err) {
+      console.error(err);
+    }
+    await frame();
+    await frame();
+    curtain.classList.remove('on');
+    switching = false;
+  };
+  paintStyle();
+  for (const b of choices) {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      switchStyle(b.dataset.styleChoice as Style);
+    });
+  }
+  rt.input.onStyle = () => switchStyle(style === 'anime' ? 'pastel' : 'anime');
 
   $('recenter').addEventListener('click', (e) => {
     e.stopPropagation();
