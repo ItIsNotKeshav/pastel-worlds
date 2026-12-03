@@ -11,12 +11,23 @@ const { i } = Astro.props as { i: number };
 const w = worlds[i];
 const next = worlds[(i + 1) % worlds.length];
 const thumb = await getImage({ src: w.art, width: 560, format: 'webp', quality: 82 });
+const full = await getImage({ src: w.art, width: 1600, format: 'webp', quality: 84 });
+const others = await Promise.all(
+  [1, 2].map(async (k) => {
+    const o = worlds[(i + k) % worlds.length];
+    return { ...o, img: await getImage({ src: o.art, width: 160, format: 'webp', quality: 78 }) };
+  }),
+);
 ---
 
 <Base title={`${w.title} | Walk into my drawings`} description={w.line} bodyClass="world" themeColor={w.loadBg} ogImage={thumb.src}>
   <div id="world-root" data-world={w.slug} style={`--accent:${w.accent}; background:${w.loadBg}`}>
     <div class="stage" id="stage">
       <canvas id="c" aria-label={`3D world based on the drawing ${w.title}`}></canvas>
+    </div>
+
+    <div class="veil" id="veil" aria-hidden="true">
+      <img src={full.src} width={full.attributes.width} height={full.attributes.height} alt="" />
     </div>
 
     <div class="joy-base" id="joy-base"></div>
@@ -84,6 +95,20 @@ const thumb = await getImage({ src: w.art, width: 560, format: 'webp', quality: 
             </div>
           </div>
           <p class="status" id="status" role="status"></p>
+          <nav class="world-nav" aria-label="Other drawings">
+            <p>Visit another drawing</p>
+            <ul>
+              {others.map((o) => (
+                <li>
+                  <a href={`/world/${o.slug}/`} style={`--accent:${o.accent}`}>
+                    <img src={o.img.src} width={o.img.attributes.width} height={o.img.attributes.height} alt="" loading="lazy" />
+                    <span>{o.title}</span>
+                  </a>
+                </li>
+              ))}
+              <li><a class="all" href="/"><span>All drawings</span></a></li>
+            </ul>
+          </nav>
         </div>
       </div>
     </div>

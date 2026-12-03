@@ -35,7 +35,7 @@ export class Player {
     this.pos.set(s.x, this.world.surfaceAt(s.x, s.z), s.z);
     this.vel.set(0, 0, 0);
     const portrait = window.innerWidth / Math.max(1, window.innerHeight) < 0.8;
-    const view = portrait && this.world.spawnPortrait ? this.world.spawnPortrait : s;
+    const view = portrait && this.world.spawnPortrait && !s.fov ? this.world.spawnPortrait : s;
     this.yaw = this.yawT = view.yaw;
     this.pitch = this.pitchT = view.pitch;
     this.onGround = true;

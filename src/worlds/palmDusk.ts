@@ -7,7 +7,7 @@ import { flock, circle } from './common';
 import { bush, rock, foliageBall } from './flora';
 import { crab, dolphins, wanderer, type Creature } from './fauna';
 import type { BuildCtx, Interactable, World } from '../engine/types';
-import { grassField, bakeField, meshHeight } from '../engine/grass';
+import { lawnRings, bakeField, meshHeight } from '../engine/grass';
 
 /*
  * Palm Dusk: palms against a sky that runs from royal blue down to crimson.
@@ -86,12 +86,20 @@ vec3 baseSky(vec3 dir){
   vec3 hdir = normalize(vec3(dir.x, 0.0001, dir.z));
   vec3 sflat = normalize(vec3(uSunDir.x, 0.0, uSunDir.z));
   float toward = max(dot(hdir, sflat), 0.0);
-  vec3 zen = vec3(0.06, 0.12, 0.29);
-  vec3 mid = vec3(0.17, 0.32, 0.58);
-  vec3 hz = mix(vec3(0.86, 0.46, 0.45), vec3(1.0, 0.55, 0.2), pow(toward, 2.0));
-  vec3 c = mix(hz, mid, smoothstep(0.0, 0.34, e));
-  c = mix(c, zen, smoothstep(0.3, 1.25, e));
-  c = mix(c, vec3(1.0, 0.8, 0.42), (1.0 - smoothstep(0.0, 0.13, e)) * pow(toward, 6.0) * 0.65);
+  // the drawing's bands: crimson at the horizon, orange, a yellow belt, teal, then deep blue
+  float eb = max(e, 0.0) + (fbm3(dir * vec3(4.0, 30.0, 4.0)) - 0.5) * 0.03;
+  vec3 c = vec3(0.80, 0.19, 0.30);
+  c = mix(c, vec3(0.92, 0.34, 0.24), smoothstep(0.00, 0.11, eb));
+  c = mix(c, vec3(0.98, 0.55, 0.19), smoothstep(0.07, 0.21, eb));
+  c = mix(c, vec3(1.00, 0.79, 0.30), smoothstep(0.17, 0.30, eb));
+  c = mix(c, vec3(0.36, 0.62, 0.57), smoothstep(0.30, 0.44, eb));
+  c = mix(c, vec3(0.17, 0.43, 0.75), smoothstep(0.40, 0.58, eb));
+  c = mix(c, vec3(0.09, 0.21, 0.52), smoothstep(0.58, 1.15, eb));
+  // warmer and brighter toward the sun, a touch more magenta away from it
+  float low = 1.0 - smoothstep(0.0, 0.32, eb);
+  c = mix(c, c * vec3(1.08, 1.06, 0.9) + vec3(0.04, 0.03, 0.0), pow(toward, 2.0) * low);
+  c = mix(c, c * vec3(0.95, 0.85, 1.08), (1.0 - toward) * low * 0.5);
+  c = mix(c, vec3(1.0, 0.82, 0.45), (1.0 - smoothstep(0.0, 0.1, e)) * pow(toward, 8.0) * 0.5);
   float s = max(dot(dir, uSunDir), 0.0);
   c += vec3(1.0, 0.55, 0.22) * pow(s, 24.0) * 0.32 + vec3(1.0, 0.85, 0.6) * pow(s, 600.0) * 0.45;
   c = mix(c, vec3(1.0, 0.96, 0.8), smoothstep(0.99955, 0.9997, s));
@@ -214,16 +222,16 @@ export default function build(ctx: BuildCtx): World {
   const tSegs = low ? 128 : 176;
   scene.add(new THREE.Mesh(terrain(heightAt, 640, tSegs, 40, -20), groundMaterial(kit, A ? GROUND_ANIME : GROUND_PASTEL, A ? 0.55 : 0.42)));
   const bladeCount = A ? (low ? 0 : ctx.isTouch ? 26000 : 64000) : 0;
-  let lawn: ReturnType<typeof grassField> | null = null;
+  let lawn: ReturnType<typeof lawnRings> | null = null;
   if (bladeCount) {
     const surf = meshHeight(heightAt, 640, tSegs, 40, -20);
     const field = bakeField(surf, (x, z) => smoothstep(-11, -19, x - coastX(z)), -20, -20, 280, 320);
-    lawn = grassField(kit, {
-      field, count: bladeCount, patch: ctx.isTouch ? 26 : 36, height: [0.2, 0.55], width: 0.055,
+    lawn = lawnRings(kit, {
+      field, height: [0.2, 0.55], width: 0.055,
       root: '#0b170a', tip: '#56722a', dry: '#9a8640', trans: '#5a4214', light: sunDir, fogMax: 0.7,
-    });
-    scene.add(lawn.mesh);
-    kit.uniforms.uLawnR.value = (ctx.isTouch ? 26 : 36) * 0.5;
+    }, ctx.isTouch);
+    scene.add(lawn.group);
+    kit.uniforms.uLawnR.value = lawn.radius;
     kit.uniforms.uLawnTex.value = field.tex;
     kit.uniforms.uLawnRect.value = field.rect;
   }
@@ -305,7 +313,9 @@ export default function build(ctx: BuildCtx): World {
   const frondMatM = silhouette(kit, { ...frondLook, ...sway, map: frondTex, alphaTest: A ? 0.5 : 0.45, side: THREE.DoubleSide, merged: true });
 
   const colliders: { x: number; z: number; r: number }[] = [];
-  const spawn = { x: 0, z: 10, yaw: 0, pitch: 0.16 };
+  // the drawing looks up into tall palms with the sunset glowing right down to the horizon
+  const spawn = { x: 0, z: 10, yaw: 0, pitch: 0.36, fov: 60 };
+  const HERO_SCALE = 1.5;
 
   /* ---------------------------------------------------------------- palms */
   // Hand-placed palms that recreate the drawing from the spawn point.
@@ -314,7 +324,7 @@ export default function build(ctx: BuildCtx): World {
     [-8.2, -3, 8.6, 2.3, -0.6, 0],
     [-5.0, -5, 11.5, 2.6, -2.2, 0],
     [1.3, -5, 9.6, -2.3, 1.8, 0],
-    [2.6, -3, 9.4, 4.0, -2.4, 0],
+    [2.6, -3, 9.4, 5.0, -2.4, 0],
     [7.6, -9, 7.0, -0.9, 0.9, 0],
     [13.2, -9, 6.4, -1.8, 1.1, 0],
     [-3.9, -14, 5.8, 1.3, 0.3, 0],
@@ -327,8 +337,9 @@ export default function build(ctx: BuildCtx): World {
   ];
   const heroTrunks: THREE.BufferGeometry[] = [];
   const heroFronds: THREE.BufferGeometry[] = [];
-  for (const [x, z, h, lean, bow, ry] of hero) {
-    const small = h < 3;
+  for (const [x, z, h0, lean, bow, ry] of hero) {
+    const small = h0 < 3;
+    const h = small ? h0 : h0 * HERO_SCALE;
     const p = palm(rand, {
       height: h, lean, bow,
       rBase: small ? 0.09 : 0.22 + h * 0.012, rTop: small ? 0.05 : 0.13,
@@ -593,7 +604,6 @@ export default function build(ctx: BuildCtx): World {
     colliders,
     bounds: { x: 0, z: -10, r: 128 },
     spawn,
-    spawnPortrait: { yaw: 0, pitch: 0.24 },
     memories,
     memoryColor: '#ffd36b',
     interactables: [swingSeat],

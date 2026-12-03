@@ -28,6 +28,18 @@ export async function boot() {
   const done = $('done');
   const params = new URLSearchParams(location.search);
   const shot = params.has('shot');
+  // the drawing itself, framed exactly like the camera's opening view, dissolves into the world
+  const veil = $('veil');
+  const veilDebug = params.get('veil');
+  const showVeil = (delay: number, dur: number) => {
+    veil.style.transition = 'none';
+    veil.classList.remove('gone');
+    void veil.offsetWidth;
+    veil.style.transition = `opacity ${dur}s ease ${delay}s`;
+    veil.classList.add('gone');
+  };
+  if (veilDebug) veil.style.opacity = veilDebug;
+  else if (shot || params.has('clean')) veil.classList.add('gone');
   if (params.has('clean')) document.body.classList.add('clean');
   const isTouch = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
   if (isTouch) document.body.classList.add('is-touch');
@@ -87,17 +99,29 @@ export async function boot() {
         status.textContent = '';
         start.classList.remove('hide');
       },
+      onPhotoFit(k) {
+        veil.style.setProperty('--veil-k', String(1 / k));
+      },
+      onRecenter() {
+        if (rt.entered) showVeil(0.35, 1.3);
+      },
       onFps(fps, dpr) {
         if (params.has('debug')) status.textContent = `${fps.toFixed(0)} fps @ ${dpr.toFixed(2)}x`;
       },
     });
     factory = mod.default;
+    const vimg = veil.querySelector('img')!;
+    rt.photoAspect = vimg.width / vimg.height;
+    rt.resize();
     rt.build(factory, style);
     const at = params.get('at');
     if (at) {
-      const [x, z, yaw, pitch] = at.split(',').map(Number);
+      const [x, z, yaw, pitch, fov] = at.split(',').map(Number);
       Object.assign(rt.world.spawn, { x, z, yaw: yaw ?? 0, pitch: pitch ?? 0 });
+      if (fov) rt.world.spawn.fov = fov;
+      else if (!params.has('veil')) delete rt.world.spawn.fov;
       rt.player.reset();
+      rt.resize();
     }
     rt.start();
     if (shot || params.has('debug')) (window as any).__rt = rt;
@@ -184,8 +208,13 @@ export async function boot() {
   press($('btn-act'), () => rt.input.pressInteract());
 
   let hinted = false;
+  let firstEnter = true;
   const go = () => {
     (document.activeElement as HTMLElement | null)?.blur();
+    if (firstEnter) {
+      firstEnter = false;
+      if (!veilDebug) showVeil(0.55, 1.7);
+    }
     start.classList.add('hide');
     document.body.classList.add('playing');
     rt.enter();

@@ -17,6 +17,9 @@ export interface RuntimeUI {
   onPrompt(label: string | null, seated: boolean): void;
   onComplete(): void;
   onPause(): void;
+  onRecenter?(): void;
+  /** how much the drawing's framing is widened to fit a narrow screen (1 = exact) */
+  onPhotoFit?(k: number): void;
   onFps?(fps: number, dpr: number): void;
 }
 
@@ -193,6 +196,28 @@ export class Runtime {
   recenter() {
     this.player.stand();
     this.player.reset();
+    this.photo = 1;
+    this.photoHold = true;
+    this.applyFov();
+    this.ui.onRecenter?.();
+  }
+
+  /** 1 while the camera holds the drawing's framing; eases to 0 once you move. */
+  private photo = 1;
+  private photoHold = true;
+  private gameFov = 70;
+  /** width / height of the original drawing, so narrow screens can still fit most of it */
+  photoAspect = 0;
+  private photoK = 1;
+  private applyFov() {
+    let pf = this.world?.spawn.fov;
+    if (pf && this.photoK > 1) pf = (2 * Math.atan(Math.tan((pf * Math.PI) / 360) * this.photoK) * 180) / Math.PI;
+    const e = this.photo * this.photo * (3 - 2 * this.photo);
+    const fov = pf ? this.gameFov + (pf - this.gameFov) * e : this.gameFov;
+    if (Math.abs(fov - this.camera.fov) > 1e-3) {
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
   }
 
   interact() {
@@ -226,6 +251,11 @@ export class Runtime {
     }
 
     const moveInp = this.entered ? inp : { ...inp, moveX: 0, moveY: 0, lookX: 0, lookY: 0, jump: false };
+    if (this.photoHold && this.entered && (Math.abs(moveInp.moveX) + Math.abs(moveInp.moveY) > 0.05 || Math.abs(moveInp.lookX) + Math.abs(moveInp.lookY) > 1.5 || moveInp.jump || this.player.seat)) this.photoHold = false;
+    if (!this.photoHold && this.photo > 0) {
+      this.photo = Math.max(0, this.photo - dt / 1.4);
+      this.applyFov();
+    }
     this.player.update(dt, moveInp, this.camera);
     this.syncCamera();
 
@@ -331,7 +361,14 @@ export class Runtime {
     const hfov = 78 * (Math.PI / 180);
     let vfov = (2 * Math.atan(Math.tan(hfov / 2) / aspect) * 180) / Math.PI;
     vfov = THREE.MathUtils.clamp(vfov, 62, 92);
+    this.gameFov = vfov;
+    const k = this.photoAspect ? THREE.MathUtils.clamp(this.photoAspect / aspect, 1, 1.6) : 1;
+    if (k !== this.photoK) {
+      this.photoK = k;
+      this.ui.onPhotoFit?.(k);
+    }
     this.camera.fov = vfov;
+    this.applyFov();
     this.camera.updateProjectionMatrix();
     this.post?.setSize(w, h, this.dpr);
     if (this.world) this.world.kit.uniforms.uPixelRatio.value = this.dpr * (h / 900) * 1.0 + 0.0001;

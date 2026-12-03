@@ -59,6 +59,12 @@ export interface GrassOpts {
   trans: THREE.ColorRepresentation;
   light: THREE.Vector3;
   fogMax?: number;
+  /** blades closer than this are hidden (for a far ring that sits outside a near lawn) */
+  inner?: number;
+  /** base width multiplier, for sparse far rings */
+  widen?: number;
+  segs?: number;
+  seed?: number;
 }
 
 /**
@@ -68,7 +74,7 @@ export interface GrassOpts {
 export function grassField(kit: Kit, o: GrassOpts) {
   // one blade: a tapered strip, 4 segments
   const pos: number[] = [], uv: number[] = [], idx: number[] = [];
-  const SEG = 4;
+  const SEG = o.segs ?? 4;
   for (let r = 0; r <= SEG; r++) {
     const y = r / SEG;
     const hw = 0.5 * Math.pow(1 - y, 0.85);
@@ -95,7 +101,7 @@ export function grassField(kit: Kit, o: GrassOpts) {
   g.index = blade.index;
   g.setAttribute('position', blade.attributes.position);
   g.setAttribute('uv', blade.attributes.uv);
-  const r = rng(321);
+  const r = rng(o.seed ?? 321);
   const off = new Float32Array(o.count * 2), rnd = new Float32Array(o.count * 4);
   for (let i = 0; i < o.count; i++) {
     off[i * 2] = r() * o.patch;
@@ -118,6 +124,8 @@ export function grassField(kit: Kit, o: GrassOpts) {
       uCenter: { value: new THREE.Vector3() },
       uH: { value: new THREE.Vector2(...o.height) },
       uW: { value: o.width },
+      uInner: { value: o.inner ?? 0 },
+      uWiden: { value: o.widen ?? 1 },
       uRoot: { value: new THREE.Color(o.root) },
       uTip: { value: new THREE.Color(o.tip) },
       uDry: { value: new THREE.Color(o.dry ?? o.tip) },
@@ -128,7 +136,7 @@ export function grassField(kit: Kit, o: GrassOpts) {
     side: THREE.DoubleSide,
     vertexShader: /* glsl */ `
       uniform float uTime; uniform sampler2D uField; uniform vec4 uRect; uniform float uPatch; uniform vec3 uCenter;
-      uniform vec2 uH; uniform float uW;
+      uniform vec2 uH; uniform float uW; uniform float uInner; uniform float uWiden;
       attribute vec2 aOff; attribute vec4 aRnd;
       varying vec3 vWP; varying float vH; varying vec4 vRnd; varying vec3 vSide;
       void main(){
@@ -138,7 +146,8 @@ export function grassField(kit: Kit, o: GrassOpts) {
         float keep = step(aRnd.w * 0.98, f.g);
         float dist = length(p - uCenter.xz);
         float fade = smoothstep(uPatch * 0.5, uPatch * 0.36, dist);
-        float widen = 1.0 + 1.6 * smoothstep(uPatch * 0.12, uPatch * 0.45, dist);
+        float widen = uWiden * (1.0 + 1.6 * smoothstep(uPatch * 0.12, uPatch * 0.45, dist));
+        fade *= uInner > 0.0 ? smoothstep(uInner, uInner + 4.0, dist) : 1.0;
         float H = mix(uH.x, uH.y, aRnd.y * aRnd.y) * keep * fade * (0.6 + 0.4 * f.g);
         float h = position.y;
         float ang = aRnd.x * 6.2831;
@@ -178,4 +187,32 @@ export function grassField(kit: Kit, o: GrassOpts) {
     (mat.uniforms.uCenter.value as THREE.Vector3).copy(camPos);
   };
   return { mesh, update };
+}
+
+/**
+ * Near lawn plus a sparser ring of wider blades out to ~50 m, so grass reaches
+ * well into the distance without paying for full density everywhere.
+ */
+export function lawnRings(kit: Kit, o: Omit<GrassOpts, 'count' | 'patch'>, touch: boolean) {
+  const nearPatch = touch ? 28 : 40;
+  const near = grassField(kit, { ...o, count: touch ? 28000 : 72000, patch: nearPatch });
+  const far = grassField(kit, {
+    ...o,
+    count: touch ? 16000 : 40000,
+    patch: touch ? 72 : 104,
+    inner: nearPatch * 0.36,
+    widen: 2.4,
+    segs: 3,
+    seed: 777,
+  });
+  const group = new THREE.Group();
+  group.add(near.mesh, far.mesh);
+  return {
+    group,
+    radius: nearPatch * 0.5,
+    update(cam: THREE.Vector3) {
+      near.update(cam);
+      far.update(cam);
+    },
+  };
 }

@@ -498,6 +498,39 @@ body.world {
   transform: scale(0.94);
 }
 
+/* the original drawing, laid over the opening view and dissolved */
+.veil {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.veil img {
+  height: calc(100% * var(--veil-k, 1));
+  width: auto;
+  max-width: none;
+  flex: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent), linear-gradient(180deg, transparent, #000 4%, #000 96%, transparent);
+  -webkit-mask-composite: source-in;
+  mask-image: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent), linear-gradient(180deg, transparent, #000 4%, #000 96%, transparent);
+  mask-composite: intersect;
+}
+
+.veil.gone {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .veil {
+    transition-duration: 0.3s !important;
+  }
+}
+
 /* overlays */
 
 .overlay {
@@ -630,6 +663,63 @@ body.world {
   font-size: 0.85rem;
   color: var(--dim);
   min-height: 1.3em;
+}
+
+.world-nav {
+  margin-top: 1.1rem;
+  padding-top: 1rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.world-nav p {
+  margin: 0 0 0.6rem;
+  font-size: 0.85rem;
+}
+
+.world-nav ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.world-nav a {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  height: 3rem;
+  padding: 0 0.9rem 0 0.35rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--paper);
+  font-size: 0.9rem;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background 0.2s ease;
+}
+
+.world-nav a.all {
+  padding-left: 0.9rem;
+}
+
+.world-nav a:hover,
+.world-nav a:focus-visible {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.world-nav a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.world-nav img {
+  width: 2.3rem;
+  height: 2.3rem;
+  object-fit: cover;
+  border-radius: 50%;
+  border: 2px solid var(--paper);
 }
 
 @media (max-width: 700px), (max-height: 520px) {

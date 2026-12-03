@@ -139,7 +139,7 @@ vec3 groundColor(vec3 wp, vec3 n, vec3 v){
   float rip = dt.b * 0.7 + dt2.r * 0.3;
   vec3 snow = mix(vec3(0.16, 0.25, 0.45), vec3(0.52, 0.63, 0.82), tone) * (0.88 + 0.12 * s + (rip - 0.5) * 0.12);
   vec4 rk = texture2D(uGDetail, vec2(wp.x + wp.z, wp.y) * 0.25);
-  vec3 rock = mix(vec3(0.04, 0.06, 0.12), vec3(0.12, 0.17, 0.28), tone) * (0.75 + 0.4 * rk.g) * (1.0 - rk.a * 0.4);
+  vec3 rock = mix(vec3(0.04, 0.06, 0.12), vec3(0.12, 0.17, 0.28), tone) * (0.8 + 0.3 * rk.g) * (1.0 - rk.a * 0.18);
   vec3 c = mix(snow, rock, steep);
   float dist = length(wp - cameraPosition);
   if (dist < 16.0) {
@@ -181,13 +181,13 @@ export default function build(ctx: BuildCtx): World {
   const n1 = simplex2(31);
   const n2 = simplex2(32);
 
-  const az = (22 * Math.PI) / 180;
-  const el = (19 * Math.PI) / 180;
+  const az = (14 * Math.PI) / 180;
+  const el = (12.5 * Math.PI) / 180;
   const moonDir = new THREE.Vector3(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el));
   const gaz = (-24 * Math.PI) / 180;
   const gel = (7 * Math.PI) / 180;
   const glowDir = new THREE.Vector3(Math.sin(gaz) * Math.cos(gel), Math.sin(gel), -Math.cos(gaz) * Math.cos(gel));
-  const moonR = 0.15;
+  const moonR = 0.13;
   const kit = makeKit(A ? SKY_ANIME : SKY, { uMoonDir: { value: moonDir }, uMoonR: { value: moonR }, uGlowDir: { value: glowDir } }, A ? [60, 900] : [70, 1100], low);
   (kit.uniforms.uShadowTint.value as THREE.Color).setRGB(0.58, 0.64, 0.86);
   if (A) kit.uniforms.uGDetail.value = detailTexture();
@@ -321,7 +321,7 @@ export default function build(ctx: BuildCtx): World {
   figure.add(head);
   const figX = -2.45;
   figure.position.set(figX, beamTop, BEAM_Z);
-  figure.scale.setScalar(1.12);
+  figure.scale.setScalar(1.3);
   const faceYaw = 0.55; // three-quarter profile, as in the drawing
   figure.rotation.y = faceYaw;
   if (A) addOutlines(figure, outlineMaterial('#04060c', 0.012));
@@ -358,7 +358,7 @@ export default function build(ctx: BuildCtx): World {
   const inside = (x: number, z: number, m = 2) => edgeSdf(x, z) < -m;
   const rockGeos: THREE.BufferGeometry[] = [];
   const colliders: { x: number; z: number; r: number }[] = [];
-  const spawn = { x: 0.6, z: 2.5, yaw: 0, pitch: 0.12 };
+  const spawn = { x: -1.2, z: -2.6, yaw: -0.027, pitch: 0.2, fov: 62 };
   for (let i = 0; i < 22; i++) {
     const x = range(rand, -85, 50), z = range(rand, -24, 105);
     if (!inside(x, z, 4)) continue;
@@ -537,7 +537,6 @@ export default function build(ctx: BuildCtx): World {
     colliders: [...colliders, circle(figX, BEAM_Z, 0.5)],
     bounds: { x: -20, z: 35, r: 95 },
     spawn,
-    spawnPortrait: { yaw: -0.16, pitch: 0.16 },
     memories,
     memoryColor: '#cfe6ff',
     interactables: [sitBeside],

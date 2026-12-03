@@ -44,7 +44,8 @@ export interface World {
   walkable?(x: number, z: number): boolean;
   colliders: Collider[];
   bounds: { x: number; z: number; r: number };
-  spawn: { x: number; z: number; yaw: number; pitch: number };
+  /** where the drawing was "shot" from; fov is the vertical field of view that frames it */
+  spawn: { x: number; z: number; yaw: number; pitch: number; fov?: number };
   /** Optional view adjustment for tall portrait screens */
   spawnPortrait?: { yaw: number; pitch: number };
   memories: THREE.Vector3[];

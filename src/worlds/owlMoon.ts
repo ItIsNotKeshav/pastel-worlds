@@ -8,7 +8,7 @@ import { MOON } from '../engine/glsl';
 import { mushroom, flower, lilyPad, bush, foliageBall } from './flora';
 import { deer, hare, wanderer, ball, cone, bake, type Creature } from './fauna';
 import type { BuildCtx, Interactable, World } from '../engine/types';
-import { grassField, bakeField, meshHeight } from '../engine/grass';
+import { lawnRings, bakeField, meshHeight } from '../engine/grass';
 
 /*
  * Owl Moon: an old twisted tree on a hill, its great branch curling across a
@@ -119,9 +119,10 @@ export default function build(ctx: BuildCtx): World {
   const n1 = simplex2(51);
   const n2 = simplex2(52);
 
-  const el = (24 * Math.PI) / 180;
-  const moonDir = new THREE.Vector3(0, Math.sin(el), -Math.cos(el));
-  const moonR = 0.245;
+  const el = (30 * Math.PI) / 180;
+  const maz = (0.5 * Math.PI) / 180;
+  const moonDir = new THREE.Vector3(Math.sin(maz) * Math.cos(el), Math.sin(el), -Math.cos(maz) * Math.cos(el));
+  const moonR = 0.27;
   const kit = makeKit(A ? SKY_ANIME : SKY, { uMoonDir: { value: moonDir }, uMoonR: { value: moonR } }, A ? [35, 230] : [30, 210], low);
   (kit.uniforms.uShadowTint.value as THREE.Color).setRGB(0.6, 0.5, 0.72);
   if (A) kit.uniforms.uGDetail.value = detailTexture();
@@ -145,7 +146,7 @@ export default function build(ctx: BuildCtx): World {
   const tSegs = low ? 130 : 170;
   scene.add(new THREE.Mesh(terrain(heightAt, 520, tSegs), groundMaterial(kit, A ? GROUND_ANIME : GROUND, 0.75)));
   const bladeCount = A ? (low ? 0 : ctx.isTouch ? 26000 : 64000) : 0;
-  let lawn: ReturnType<typeof grassField> | null = null;
+  let lawn: ReturnType<typeof lawnRings> | null = null;
   if (bladeCount) {
     const surf = meshHeight(heightAt, 520, tSegs);
     const field = bakeField(
@@ -153,12 +154,12 @@ export default function build(ctx: BuildCtx): World {
       (x, z) => smoothstep(pondLevel + 0.05, pondLevel + 0.35, surf(x, z)) * (0.55 + 0.45 * smoothstep(1.2, 4, Math.hypot(x - TREE.x, z - TREE.z))),
       0, 0, 260, 320,
     );
-    lawn = grassField(kit, {
-      field, count: bladeCount, patch: ctx.isTouch ? 26 : 36, height: [0.25, 0.68], width: 0.055,
+    lawn = lawnRings(kit, {
+      field, height: [0.25, 0.68], width: 0.055,
       root: '#0a0614', tip: '#52307a', dry: '#8a6a9a', trans: '#4a2058', light: moonDir, fogMax: 0.75,
-    });
-    scene.add(lawn.mesh);
-    kit.uniforms.uLawnR.value = (ctx.isTouch ? 26 : 36) * 0.5;
+    }, ctx.isTouch);
+    scene.add(lawn.group);
+    kit.uniforms.uLawnR.value = lawn.radius;
     kit.uniforms.uLawnTex.value = field.tex;
     kit.uniforms.uLawnRect.value = field.rect;
   }
@@ -212,16 +213,16 @@ export default function build(ctx: BuildCtx): World {
     // trunk, rising off the left of the picture
     { pts: [V(TREE.x, baseY, TREE.z), V(TREE.x + 0.3, baseY + 3, TREE.z - 0.2), V(TREE.x + 0.1, baseY + 6, TREE.z), V(TREE.x - 0.4, baseY + 10, TREE.z + 0.3), V(TREE.x - 0.2, baseY + 13.5, TREE.z + 0.6)], r0: 1.0, r1: 0.35, twigs: 3 },
     // the S-shaped branch across the moon
-    { pts: [V(TREE.x + 0.2, g0 + 6.3, TREE.z - 0.3), P(-4.2, 6.6, 0.3), P(-2.8, 6.95), P(-1.6, 7.5), P(-1.0, 8.3), P(-0.73, 9.1), P(-0.18, 9.9), P(0.73, 10.3), P(1.63, 10.0), P(2.4, 9.4), P(2.9, 8.3, 0.3)], r0: 0.44, r1: 0.12, twigs: 0 },
+    { pts: [V(TREE.x + 0.2, g0 + 7.0, TREE.z - 0.3), P(-4.2, 7.5, 0.3), P(-2.8, 7.75), P(-1.6, 8.05), P(-1.0, 8.3), P(-0.73, 9.1), P(-0.18, 9.9), P(0.73, 10.3), P(1.63, 10.0), P(2.4, 9.4), P(2.9, 8.3, 0.3)], r0: 0.44, r1: 0.12, twigs: 0 },
     // twigs reaching straight up from the top of the S
     { pts: [P(-0.3, 9.8), P(-0.7, 11.4), P(-0.55, 13.0), P(-0.95, 14.4)], r0: 0.13, r1: 0.035, twigs: 2 },
     { pts: [P(0.9, 10.3), P(0.75, 11.8), P(0.95, 13.2), P(0.7, 14.2)], r0: 0.12, r1: 0.035, twigs: 2 },
     // hanging twig where the owl perches
     { pts: [P(-0.95, 8.5), P(-0.2, 8.3), P(0.55, 8.2), P(1.0, 7.7), P(1.1, 7.2)], r0: 0.08, r1: 0.03, twigs: 1 },
     // lower limb forking down below the centre of the moon
-    { pts: [P(-1.6, 7.5), P(-1.3, 6.4), P(-1.0, 5.5), P(-0.75, 4.85)], r0: 0.16, r1: 0.04, twigs: 3 },
+    { pts: [P(-1.6, 8.05), P(-1.3, 6.9), P(-1.0, 6.0), P(-0.75, 5.35)], r0: 0.16, r1: 0.04, twigs: 3 },
     // upper-left twig
-    { pts: [P(-2.6, 7.0), P(-2.9, 8.3), P(-3.1, 9.6), P(-3.35, 10.9)], r0: 0.12, r1: 0.03, twigs: 2 },
+    { pts: [P(-2.6, 7.75), P(-2.9, 9.0), P(-3.1, 10.2), P(-3.35, 11.4)], r0: 0.12, r1: 0.03, twigs: 2 },
     // drooping twigs on the right side of the arc
     { pts: [P(1.6, 10.0), P(2.4, 9.5), P(3.0, 8.6), P(3.3, 7.8)], r0: 0.08, r1: 0.02, twigs: 3 },
     { pts: [P(2.4, 9.4), P(3.0, 8.4), P(3.2, 7.4), P(3.1, 6.6)], r0: 0.08, r1: 0.02, twigs: 2 },
@@ -375,7 +376,7 @@ export default function build(ctx: BuildCtx): World {
   );
   const items: { x: number; y: number; z: number; ry: number; s: number }[][] = [[], [], []];
   const colliders: { x: number; z: number; r: number }[] = [circle(TREE.x, TREE.z, 1.2)];
-  const spawn = { x: 0, z: 0, yaw: 0, pitch: 0.36 };
+  const spawn = { x: 0, z: 0, yaw: 0, pitch: 0.46, fov: 54 };
   for (let i = 0; i < 40 && items.flat().length < (low ? 12 : 18); i++) {
     const a = rand() * Math.PI * 2;
     const d = 22 + rand() * 70;

@@ -16,6 +16,8 @@ Each world starts from the exact view of the original drawing. Six glowing memor
 
 ## Two art styles
 
+Each world opens from the spot the drawing was "taken": the camera is framed to match the picture, the drawing itself is laid over the view and dissolves into the 3D scene, and the view widens once you start walking. Press **R** to return to it.
+
 Every world can be drawn two ways, switched live with the Pastel / Anime toggle (or **T**) without losing your place:
 
 - **Pastel** stays close to the original drawings: soft crayon-stroke skies, flat silhouettes and a light paper grain.
@@ -37,7 +39,7 @@ For comparison, the pastel style:
 
 ## Controls
 
-- **Desktop:** click to enter, WASD / arrows to walk, mouse to look, Shift to run, Space to jump, E to interact, T to switch style, R to return to the drawing's view, M to mute, Esc to pause.
+- **Desktop:** click to enter, WASD / arrows to walk, mouse to look, Shift to run, Space to jump, E to interact, T to switch style, R to return to the drawing's view, M to mute, Esc to pause (the pause card links to the other drawings).
 - **Phone / tablet:** left thumb drags a floating joystick (push to the edge to run), right thumb drags to look, on-screen buttons for jump and interact.
 
 ## Stack
@@ -45,7 +47,7 @@ For comparison, the pastel style:
 - [Astro](https://astro.build) for static pages and image optimisation; each world is a code-split chunk loaded only on its page.
 - [Three.js](https://threejs.org) with custom unlit shaders: skies, distance fog that fades into the sky behind each object, instanced palms, pines, grass and flowers, and two final passes: a "paper" pass for pastel, a two-level bloom and grade for anime.
 - Clouds come from a procedurally painted atlas drawn as billboards in one draw call. Animals are sculpted in code from tapered tubes, lathes and extruded fins, with two-joint legs driving a walk cycle, and baked per material.
-- Anime grass is up to 64,000 GPU-instanced blades that follow the player and read terrain height and density from a baked texture; the ground beneath blends into matching turf so the patch edge doesn't show. Bark, sand, soil and snow get tiling procedural detail textures.
+- Anime grass is a dense near lawn plus a sparser ring of wider blades, about 112,000 GPU-instanced blades reaching roughly 50 m, that follow the player and read terrain height and density from a baked texture; the ground beneath blends into matching turf so the patch edge doesn't show. Bark, sand, soil and snow get tiling procedural detail textures.
 - Shadows use a custom cascade-free shadow map that follows the player, with soft filtered edges (high quality only, `?noshadow` turns them off). A frame stays around 110 to 180 draw calls in anime and well under that in pastel.
 - Ambient sound is synthesised with the Web Audio API, so there are no audio files.
 - Resolution adapts at runtime to keep frame times smooth on slower phones.
